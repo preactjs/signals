@@ -77,6 +77,27 @@ describe("no-value-after-await", () => {
 				   counter.value++;
 				 }`,
 
+				// The awaited operand is evaluated before suspending
+				`import { signal } from "@preact/signals-core";
+				 const url = signal("/api");
+				 async function run() {
+				   const res = await fetch(url.value);
+				 }`,
+				`import { signal } from "@preact/signals-core";
+				 const pending = signal(Promise.resolve());
+				 async function run() {
+				   await pending.value;
+				 }`,
+
+				// The iterable of a for-await loop is evaluated before suspending
+				`import { signal } from "@preact/signals-core";
+				 const url = signal("/api");
+				 async function run() {
+				   for await (const chunk of stream(url.value)) {
+				     console.log(chunk);
+				   }
+				 }`,
+
 				// Unresolved identifier .value after await — not flagged
 				// (could be a DOM element, class instance, etc.)
 				`async function run() {
@@ -126,6 +147,27 @@ describe("no-value-after-await", () => {
 						{ messageId: "valueAfterAwait" },
 						{ messageId: "valueAfterAwait" },
 					],
+				},
+				// Read in a later await operand, after the first await
+				{
+					code: `import { signal } from "@preact/signals-core";
+					       const url = signal("/api");
+					       async function run() {
+					         const a = await fetch(url.value);
+					         const b = await fetch(url.value);
+					       }`,
+					errors: [{ messageId: "valueAfterAwait", line: 5 }],
+				},
+				// Read in a for-await loop body
+				{
+					code: `import { signal } from "@preact/signals-core";
+					       const url = signal("/api");
+					       async function run() {
+					         for await (const chunk of stream(url.value)) {
+					           console.log(url.value);
+					         }
+					       }`,
+					errors: [{ messageId: "valueAfterAwait", line: 5 }],
 				},
 				// Inside async effect callback
 				{
