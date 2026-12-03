@@ -108,20 +108,35 @@ function batch<T>(fn: () => T): T {
 // Currently evaluated computed or effect.
 let evalContext: Computed | Effect | undefined = undefined;
 
+// Effects captured while constructing a model instance.
+let capturedEffects: Effect[] | undefined;
+
 /**
  * Run a callback function that can access signal values without
  * subscribing to the signal updates.
+ *
+ * When called inside a `createModel` factory, this also suppresses
+ * model-owned effect capture. Effects created inside the callback will not
+ * be owned by the surrounding model and must be disposed manually. Nested
+ * `createModel` calls inside the callback still capture their own effects.
  *
  * @param fn The callback function.
  * @returns The value returned by the callback.
  */
 function untracked<T>(fn: () => T): T {
 	const prevContext = evalContext;
+	const prevCapturedEffects = capturedEffects;
+
 	evalContext = undefined;
+	// Model effect capture is another kind of ambient tracking. Suppress it in
+	// untracked callbacks while still allowing nested createModel() calls to
+	// establish their own capture scope.
+	capturedEffects = undefined;
 	try {
 		return fn();
 	} finally {
 		evalContext = prevContext;
+		capturedEffects = prevCapturedEffects;
 	}
 }
 
@@ -167,8 +182,24 @@ function reconcileBatchSnapshots() {
 	batchSnapshots = undefined;
 
 	while (snapshots !== undefined) {
-		if (snapshots._source._value === snapshots._value) {
-			snapshots._source._version = snapshots._version;
+		const source = snapshots._source;
+		if (source._value === snapshots._value) {
+			// The value was reverted to its pre-batch state. Version numbers must
+			// stay monotonic: a lazy computed may have observed an intermediate
+			// version during the batch, and rolling the version back would let a
+			// future write re-mint that observed number for a different value,
+			// making the computed treat it as unchanged forever. Instead,
+			// fast-forward subscribers that last saw the pre-batch version so
+			// they skip recomputing for the no-op change.
+			for (
+				let node = source._targets;
+				node !== undefined;
+				node = node._nextTarget
+			) {
+				if (node._version === snapshots._version) {
+					node._version = source._version;
+				}
+			}
 		}
 		snapshots = snapshots._next;
 	}
@@ -397,13 +428,7 @@ Signal.prototype.subscribe = function (fn) {
 	return effect(
 		() => {
 			const value = this.value;
-			const prevContext = evalContext;
-			evalContext = undefined;
-			try {
-				fn(value);
-			} finally {
-				evalContext = prevContext;
-			}
+			untracked(() => fn(value));
 		},
 		{ name: "sub" }
 	);
@@ -608,15 +633,12 @@ declare class Computed<T = any> extends Signal<T> {
 
 /** @internal */
 function Computed(this: Computed, fn: () => unknown, options?: SignalOptions) {
-	Signal.call(this, undefined);
+	Signal.call(this, undefined, options);
 
 	this._fn = fn;
 	this._sources = undefined;
 	this._globalVersion = globalVersion - 1;
 	this._flags = OUTDATED;
-	this._watched = options?.watched;
-	this._unwatched = options?.unwatched;
-	this.name = options?.name;
 }
 
 Computed.prototype = new Signal() as Computed;
@@ -823,10 +845,13 @@ function endEffect(this: Effect, prevContext?: Computed | Effect) {
 	evalContext = prevContext;
 
 	this._flags &= ~RUNNING;
-	if (this._flags & DISPOSED) {
-		disposeEffect(this);
+	try {
+		if (this._flags & DISPOSED) {
+			disposeEffect(this);
+		}
+	} finally {
+		endBatch();
 	}
-	endBatch();
 }
 
 type EffectFn =
@@ -867,8 +892,6 @@ declare class Effect {
 export interface EffectOptions {
 	name?: string;
 }
-
-let capturedEffects: Effect[] | undefined;
 
 /** @internal */
 function Effect(this: Effect, fn: EffectFn, options?: EffectOptions) {
@@ -1036,6 +1059,9 @@ interface InternalModelConstructor<
 
 function startCapturingEffects(): () => Effect[] | undefined {
 	let prevCapturedEffects = capturedEffects;
+	// Always establish a fresh capture scope, even when `untracked()` has
+	// temporarily cleared the parent scope. This lets nested models own their
+	// effects without promoting them to a suppressed outer scope.
 	capturedEffects = [];
 
 	return function stopCapturingEffects() {
@@ -1050,15 +1076,36 @@ function startCapturingEffects(): () => Effect[] | undefined {
 	};
 }
 
-const wrapInAction = (value: Record<string, unknown>) => {
-	for (const key in value) {
-		const val = value[key];
-		if (typeof val === "function") {
-			value[key] = action(val as (...args: unknown[]) => unknown);
-		} else if (typeof val === "object" && val !== null && !("brand" in val)) {
-			// Recursively wrap nested object properties in actions. This allows users to write
-			// nested models without worrying about wrapping their functions in `action`.
-			wrapInAction(val as Record<string, unknown>);
+const wrapInAction = (value: Record<string, unknown>, visited: object[]) => {
+	visited.push(value);
+	// Leaves built-ins like Map, Date and Array alone.
+	const walkPrototypes =
+		Object.prototype.toString.call(value) === "[object Object]";
+	// Avoids reading `value[key]`, which could run a shadowing getter.
+	const seen: Record<string, boolean> = Object.create(null);
+	for (
+		let obj = value;
+		obj && obj !== Object.prototype;
+		obj = walkPrototypes && Object.getPrototypeOf(obj)
+	) {
+		const descs = Object.getOwnPropertyDescriptors(obj);
+		for (const key in descs) {
+			if (seen[key]) continue;
+			seen[key] = true;
+			const val = descs[key].value;
+			if (typeof val === "function") {
+				if (key !== "constructor") {
+					value[key] = action(val as (...args: unknown[]) => unknown);
+				}
+			} else if (
+				obj === value &&
+				typeof val === "object" &&
+				val !== null &&
+				!("brand" in val) &&
+				visited.indexOf(val) < 0
+			) {
+				wrapInAction(val as Record<string, unknown>, visited);
+			}
 		}
 	}
 };
@@ -1074,16 +1121,27 @@ function createModel<TModel, TFactoryArgs extends any[] = []>(
 		try {
 			model = modelFactory(...args) as Model<TModel>;
 		} catch (err) {
-			// Drop any captured effects on error. Errors from nested models will bubble
-			// up here and recursively reset `capturedEffects` to `undefined` preventing
-			// any captured effects from leaking
+			const effects = capturedEffects;
+			// Keeps stopCapturingEffects from merging these into a parent model.
 			capturedEffects = undefined;
+			// Clean up every effect without replacing the factory error.
+			if (effects) {
+				try {
+					batch(() => {
+						for (let i = 0; i < effects.length; i++) {
+							try {
+								effects[i].dispose();
+							} catch {}
+						}
+					});
+				} catch {}
+			}
 			throw err;
 		} finally {
 			modelEffects = stopCapturingEffects();
 		}
 
-		wrapInAction(model);
+		wrapInAction(model, []);
 
 		model[Symbol.dispose] = action(function disposeModel() {
 			if (modelEffects) {
@@ -1100,6 +1158,134 @@ function createModel<TModel, TFactoryArgs extends any[] = []>(
 }
 
 //#endregion createModel
+
+//#region AsyncComputed (experimental)
+
+/**
+ * A function used by {@link asyncComputed}. Signal reads are tracked until the
+ * function returns, which means an async function must read its dependencies
+ * before its first `await`.
+ */
+export type AsyncComputedFn<T> = () => PromiseLike<T> | T;
+
+/** The reactive state of an asynchronous computation. */
+export interface AsyncComputedSignal<T> extends ReadonlySignal<T | undefined> {
+	/** True while the latest run is waiting for a promise to settle. */
+	readonly pending: ReadonlySignal<boolean>;
+	/** True after at least one run has settled, including with `undefined`. */
+	readonly settled: ReadonlySignal<boolean>;
+	/** Whether the latest settled run failed, even if it rejected with `undefined`. */
+	readonly failed: ReadonlySignal<boolean>;
+	/** The error from the latest failed run, or undefined after a successful run. */
+	readonly error: ReadonlySignal<unknown>;
+	/** The current run's stable settlement promise, when it is pending. */
+	readonly settlement: Promise<void> | undefined;
+	/** Stop tracking dependencies and ignore any result still in flight. */
+	dispose(): void;
+}
+
+/**
+ * Create a signal whose value is produced by a synchronous or asynchronous
+ * function. Dependencies read synchronously are tracked and restart the
+ * computation when they change. The last successful value is retained while
+ * a newer run is pending or if it fails.
+ */
+export function asyncComputed<T>(
+	fn: AsyncComputedFn<T>,
+	options?: SignalOptions<T | undefined>
+): AsyncComputedSignal<T> {
+	const out = new Signal<T | undefined>(undefined, options);
+	const pending = new Signal(false);
+	const settled = new Signal(false);
+	const failed = new Signal(false);
+	const error = new Signal<unknown>(undefined);
+	const facade = out as unknown as AsyncComputedSignal<T> & {
+		pending: Signal<boolean>;
+		settled: Signal<boolean>;
+		failed: Signal<boolean>;
+		error: Signal<unknown>;
+		settlement: Promise<void> | undefined;
+	};
+	facade.pending = pending;
+	facade.settled = settled;
+	facade.failed = failed;
+	facade.error = error;
+	facade.settlement = undefined;
+
+	let runId = 0;
+	let resolveSettlement: (() => void) | undefined;
+
+	function finishSettlement() {
+		facade.settlement = undefined;
+		resolveSettlement?.();
+		resolveSettlement = undefined;
+	}
+
+	function settle(id: number, failed: boolean, result: unknown) {
+		if (id !== runId) return;
+
+		batch(() => {
+			if (failed) {
+				error.value = result;
+			} else {
+				error.value = undefined;
+				out.value = result as T;
+			}
+			facade.failed.value = failed;
+			settled.value = true;
+			pending.value = false;
+			// Finish before consumers can synchronously start another run.
+			finishSettlement();
+		});
+	}
+
+	const dispose = effect(
+		() => {
+			const id = ++runId;
+			let result: PromiseLike<T> | T;
+			let isThenable: boolean;
+
+			try {
+				result = fn();
+				isThenable =
+					result != null &&
+					typeof (result as PromiseLike<T>).then === "function";
+			} catch (err) {
+				settle(id, true, err);
+				return () => {
+					if (id === runId) runId++;
+				};
+			}
+
+			if (isThenable) {
+				facade.settlement = new Promise<void>(resolve => {
+					resolveSettlement = resolve;
+				});
+				pending.value = true;
+				Promise.resolve(result).then(
+					value => settle(id, false, value),
+					err => settle(id, true, err)
+				);
+			} else {
+				settle(id, false, result);
+			}
+
+			return () => {
+				if (id === runId) {
+					runId++;
+					pending.value = false;
+					finishSettlement();
+				}
+			};
+		},
+		{ name: options?.name }
+	);
+
+	facade.dispose = dispose;
+	return facade;
+}
+
+//#endregion AsyncComputed
 
 export {
 	computed,

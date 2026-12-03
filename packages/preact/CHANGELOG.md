@@ -1,5 +1,106 @@
 # @preact/signals
 
+## 2.11.4
+
+### Patch Changes
+
+- [#997](https://github.com/preactjs/signals/pull/997) [`42d2c5f`](https://github.com/preactjs/signals/commit/42d2c5f2cd37221dbf1a66652abee2e0c1f26f79) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Use the active Preact VNode marker.
+
+- Updated dependencies [[`7528bce`](https://github.com/preactjs/signals/commit/7528bce29fe457ae5bcff740cece8b703a651681), [`500b790`](https://github.com/preactjs/signals/commit/500b7904ebd409471beba7e5ca923a0548ead9ba), [`19e6e73`](https://github.com/preactjs/signals/commit/19e6e73a673484f3347e36bc1f569cec8baecd97)]:
+  - @preact/signals-core@1.14.5
+
+## 2.11.3
+
+### Patch Changes
+
+- [#991](https://github.com/preactjs/signals/pull/991) [`04445ba`](https://github.com/preactjs/signals/commit/04445ba15a095b7f11d5095ad83254bc180b05bc) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Don't re-run a `useSignalEffect` for a component that was unmounted by the same update. Preact 11 disposes it after paint, so the effect could otherwise run once more against an unmounted component.
+
+## 2.11.2
+
+### Patch Changes
+
+- [#979](https://github.com/preactjs/signals/pull/979) [`7526ad0`](https://github.com/preactjs/signals/commit/7526ad0687e2c94c710fbd405d529c137594f043) Thanks [@andrewiggins](https://github.com/andrewiggins)! - Stop component tracking before Preact reconciles the returned VNode so Signals read by DOM property getters do not subscribe the parent component.
+
+## 2.11.1
+
+### Patch Changes
+
+- [#973](https://github.com/preactjs/signals/pull/973) [`bb9cd0a`](https://github.com/preactjs/signals/commit/bb9cd0a1e58534d8c7cb5975ea0829c9dbc14268) Thanks [@developit](https://github.com/developit)! - Avoid closing over VNodes in component updater callbacks.
+
+## 2.11.0
+
+### Minor Changes
+
+- [#968](https://github.com/preactjs/signals/pull/968) [`e83a981`](https://github.com/preactjs/signals/commit/e83a9815de29d661ebf843c2d34361f3ad4f9ed1) Thanks [@marvinhagemeister](https://github.com/marvinhagemeister)! - Add support for passing functions as fallback to `<For>` for lazy instantiation.
+
+  ```tsx
+  <For each={list} fallback={() => <p>No items</p>}>
+  	{item => <p>{item}</p>}
+  </For>
+  ```
+
+  This avoids eager evaluation of the fallback when the collection has items, which matters when you're dealing with signals.
+
+## 2.10.1
+
+### Patch Changes
+
+- [#966](https://github.com/preactjs/signals/pull/966) [`950b2b8`](https://github.com/preactjs/signals/commit/950b2b81cec0a30af6260a56ec7cc2f55def900e) Thanks [@BPScott](https://github.com/BPScott)! - Export the `ModelFactory` type from the Preact and React adapters.
+
+## 2.10.0
+
+### Minor Changes
+
+- [#954](https://github.com/preactjs/signals/pull/954) [`6b051b5`](https://github.com/preactjs/signals/commit/6b051b538622951a9bb10ba9655cb4ae12872f9a) Thanks [@marvinhagemeister](https://github.com/marvinhagemeister)! - Add support for passing functions as fallback to `<Show>` for lazy instantiation.
+
+  ```tsx
+  <Show when={toggle} fallback={() => <p>I'm lazy</p>}>
+  	<p>foo</p>
+  </Show>
+  ```
+
+  This avoids eager evaluation of whatever is passed to fallback which matters when you're dealing with signals.
+
+### Patch Changes
+
+- [#959](https://github.com/preactjs/signals/pull/959) [`b38cacf`](https://github.com/preactjs/signals/commit/b38cacf6045a65f1869ca5a154ce95d6a4209fa2) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Name signals created internally by the Preact adapter and `useLiveSignal` so debugging tools can identify them.
+
+## 2.9.4
+
+### Patch Changes
+
+- [#952](https://github.com/preactjs/signals/pull/952) [`89000a2`](https://github.com/preactjs/signals/commit/89000a24d02bb352e2a1a2dcb971edda413184f4) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Stop treating `useContext` as hook state in the auto-memoization heuristic. Context updates force-update their subscribers in Preact, bypassing `shouldComponentUpdate` entirely, so context consumers can safely keep the props-based render skipping.
+
+## 2.9.3
+
+### Patch Changes
+
+- [#950](https://github.com/preactjs/signals/pull/950) [`76f9155`](https://github.com/preactjs/signals/commit/76f9155815fe9f2918f98018984f7ec959cc0aea) Thanks [@joeyTedeschi](https://github.com/joeyTedeschi)! - Allow `<For>` to accept readonly arrays and signals containing readonly arrays.
+
+- [#948](https://github.com/preactjs/signals/pull/948) [`6b0a76c`](https://github.com/preactjs/signals/commit/6b0a76cbc414a8e619fb00445318c2d37fc3b6d5) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Dispose signal prop updaters when an element re-renders without any signal props.
+
+  The disposal pass only ran when the new render still carried at least one signal-bound prop. When every signal prop was replaced by plain values, the old updater effect stayed subscribed and kept writing the previous signal's values straight into the DOM, overriding whatever Preact rendered.
+
+- Updated dependencies [[`2910fbf`](https://github.com/preactjs/signals/commit/2910fbf302ab2d914ff055f5159a0a75a6b86c49), [`d40746b`](https://github.com/preactjs/signals/commit/d40746be3c7575209d6325ff250c91dd72d6ef18)]:
+  - @preact/signals-core@1.14.4
+
+## 2.9.2
+
+### Patch Changes
+
+- [#942](https://github.com/preactjs/signals/pull/942) [`e76780c`](https://github.com/preactjs/signals/commit/e76780c7800febc10f57d15cd34166c2f19c65d0) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Fix stale `<For>` render-prop indexes after removals/reorders by making each cached item's index reactive (a per-item signal) instead of a frozen prop. Cached children are reused and re-render with the new index rather than being recreated, so DOM/component identity is preserved.
+
+- [#938](https://github.com/preactjs/signals/pull/938) [`e0ce9fd`](https://github.com/preactjs/signals/commit/e0ce9fdf92df7f0ece2c89d44554c39f36dc6882) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Fix Signal-bound DOM props getting stranded at a stale value when Preact reuses a DOM node. The prop-binding effect now writes the applied value back into the rendered props, keeping Preact's diff baseline in sync with the DOM instead of assuming Preact applied every update.
+
+- Updated dependencies [[`beb84c1`](https://github.com/preactjs/signals/commit/beb84c19d67c54d85e68ac033ac797b5792d1f8f)]:
+  - @preact/signals-core@1.14.3
+
+## 2.9.1
+
+### Patch Changes
+
+- [#924](https://github.com/preactjs/signals/pull/924) [`ebcee90`](https://github.com/preactjs/signals/commit/ebcee906dbf3e0de5ccf58cb2b10209e1d28b5ac) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Fix redundant DOM attribute writes when a parent rerenders with unchanged signal props. The DIFFED hook no longer writes Signal references back into `vnode.props`, which was causing Preact's prop diff to see a mismatch (old: Signal, new: peeked value) and re-apply every signal-bound attribute on every parent rerender.
+
 ## 2.9.0
 
 ### Minor Changes

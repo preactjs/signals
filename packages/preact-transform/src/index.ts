@@ -19,38 +19,151 @@ function basename(filename: string | undefined): string | undefined {
 function isSignalCall(path: NodePath<BabelTypes.CallExpression>): boolean {
 	const callee = path.get("callee");
 
-	// Check direct function calls like signal(), computed(), useSignal(), useComputed()
+	// Check direct calls to APIs that accept debug names.
 	if (callee.isIdentifier()) {
 		const name = callee.node.name;
 		return (
 			name === "signal" ||
 			name === "computed" ||
+			name === "effect" ||
 			name === "useSignal" ||
-			name === "useComputed"
+			name === "useComputed" ||
+			name === "useSignalEffect"
 		);
 	}
 
 	return false;
 }
 
-function getVariableNameFromDeclarator(
+function getStaticName(node: BabelTypes.Node, computed = false): string | null {
+	if (!computed && node.type === "Identifier") {
+		return node.name;
+	} else if (!computed && node.type === "PrivateName") {
+		return `#${node.id.name}`;
+	} else if (node.type === "StringLiteral" || node.type === "NumericLiteral") {
+		return String(node.value);
+	}
+
+	return null;
+}
+
+function hasComputedKey(node: BabelTypes.Node): boolean {
+	return "computed" in node && node.computed === true;
+}
+
+function getAssignmentName(
+	node: BabelTypes.AssignmentExpression["left"]
+): string | null {
+	if (node.type === "Identifier") {
+		return node.name;
+	} else if (node.type === "MemberExpression") {
+		return getStaticName(node.property, node.computed);
+	}
+
+	return null;
+}
+
+function getFunctionExpressionName(path: NodePath): string | null {
+	const parentPath = path.parentPath;
+	if (!parentPath) return null;
+
+	if (parentPath.isVariableDeclarator()) {
+		return parentPath.node.id.type === "Identifier"
+			? parentPath.node.id.name
+			: null;
+	} else if (parentPath.isAssignmentExpression()) {
+		return getAssignmentName(parentPath.node.left);
+	} else if (
+		parentPath.isObjectProperty() ||
+		parentPath.isClassProperty() ||
+		parentPath.isClassPrivateProperty()
+	) {
+		return getStaticName(parentPath.node.key, hasComputedKey(parentPath.node));
+	}
+
+	return null;
+}
+
+function getSignalNameFromContext(
 	path: NodePath<BabelTypes.CallExpression>
 ): string | null {
-	// Walk up the AST to find a variable declarator
-	let currentPath: NodePath | null = path;
+	let currentPath: NodePath | null = path.parentPath;
 	while (currentPath) {
 		if (
+			currentPath.isArrowFunctionExpression() ||
+			(currentPath.isFunctionExpression() && !currentPath.node.id)
+		) {
+			const name = getFunctionExpressionName(currentPath);
+			if (name) return name;
+			break;
+		} else if (
 			currentPath.isVariableDeclarator() &&
 			currentPath.node.id.type === "Identifier"
 		) {
 			return currentPath.node.id.name;
+		} else if (currentPath.isAssignmentExpression()) {
+			const name = getAssignmentName(currentPath.node.left);
+			if (name) return name;
+			break;
+		} else if (currentPath.isObjectProperty()) {
+			const name = getStaticName(
+				currentPath.node.key,
+				hasComputedKey(currentPath.node)
+			);
+			if (name) return name;
+			break;
+		} else if (
+			currentPath.isClassProperty() ||
+			currentPath.isClassPrivateProperty()
+		) {
+			const name = getStaticName(
+				currentPath.node.key,
+				hasComputedKey(currentPath.node)
+			);
+			if (name) return name;
+			break;
+		} else if (
+			(currentPath.isFunctionDeclaration() ||
+				currentPath.isFunctionExpression()) &&
+			currentPath.node.id
+		) {
+			return currentPath.node.id.name;
+		} else if (
+			currentPath.isObjectMethod() ||
+			currentPath.isClassMethod() ||
+			currentPath.isClassPrivateMethod()
+		) {
+			const name = getStaticName(
+				currentPath.node.key,
+				hasComputedKey(currentPath.node)
+			);
+			if (name) return name;
+			break;
 		}
 		currentPath = currentPath.parentPath;
 	}
+
 	return null;
 }
 
-function hasNameInOptions(
+function getSignalName(
+	path: NodePath<BabelTypes.CallExpression>,
+	filename: string | undefined
+): string | null {
+	const contextName = getSignalNameFromContext(path);
+	const baseName = basename(filename);
+	const lineNumber = path.node.loc?.start.line;
+
+	if (baseName && lineNumber) {
+		return contextName
+			? `${contextName} (${baseName}:${lineNumber})`
+			: `${baseName}:${lineNumber}`;
+	}
+
+	return contextName;
+}
+
+function shouldSkipNameInjection(
 	t: typeof BabelTypes,
 	args: NodePath<
 		| BabelTypes.Expression
@@ -59,44 +172,29 @@ function hasNameInOptions(
 		| BabelTypes.ArgumentPlaceholder
 	>[]
 ): boolean {
-	// Check if there's a second argument with a name property
-	if (args.length >= 2) {
-		const optionsArg = args[1];
-		if (optionsArg.isObjectExpression()) {
-			return optionsArg.node.properties.some(prop => {
-				if (t.isObjectProperty(prop) && !prop.computed) {
-					if (t.isIdentifier(prop.key, { name: "name" })) {
-						return true;
-					}
-					if (t.isStringLiteral(prop.key) && prop.key.value === "name") {
-						return true;
-					}
-				}
-				return false;
-			});
-		}
+	if (args.length < 2) return false;
+
+	const optionsArg = args[1];
+	if (!optionsArg.isObjectExpression()) {
+		// Non-literal options cannot be safely extended without changing semantics.
+		return true;
 	}
-	return false;
+
+	return optionsArg.node.properties.some(prop => {
+		if (t.isSpreadElement(prop)) return true;
+		if (!t.isObjectProperty(prop)) return false;
+
+		const key = getStaticName(prop.key, prop.computed);
+		return key === "name" || (key === null && prop.computed);
+	});
 }
 
 function injectSignalName(
 	t: typeof BabelTypes,
 	path: NodePath<BabelTypes.CallExpression>,
-	variableName: string,
-	filename: string | undefined
+	nameValue: string
 ): void {
 	const args = path.get("arguments");
-
-	// Create enhanced name with filename and line number
-	let nameValue = variableName;
-	if (filename) {
-		const baseName = basename(filename);
-		const lineNumber = path.node.loc?.start.line;
-		if (baseName && lineNumber) {
-			nameValue = `${variableName} (${baseName}:${lineNumber})`;
-		}
-	}
-
 	const name = t.stringLiteral(nameValue);
 
 	if (args.length === 0) {
@@ -112,19 +210,12 @@ function injectSignalName(
 		]);
 		path.node.arguments.push(nameOption);
 	} else if (args.length >= 2) {
-		// Two or more arguments, modify existing options object
+		// Two or more arguments, modify existing literal options
 		const optionsArg = args[1];
 		if (optionsArg.isObjectExpression()) {
-			// Add name property to existing options object
 			optionsArg.node.properties.push(
 				t.objectProperty(t.identifier("name"), name)
 			);
-		} else {
-			// Replace second argument with options object containing name
-			const nameOption = t.objectExpression([
-				t.objectProperty(t.identifier("name"), name),
-			]);
-			args[1].replaceWith(nameOption);
 		}
 	}
 }
@@ -137,17 +228,15 @@ export default function signalsTransform(
 	return {
 		name: "@preact/signals-transform",
 		visitor: {
-			CallExpression(path, state) {
+			CallExpression(path) {
 				// Handle signal naming
 				if (isEnabled && isSignalCall(path)) {
 					const args = path.get("arguments");
 
 					// Only inject name if it doesn't already have one
-					if (!hasNameInOptions(t, args)) {
-						const variableName = getVariableNameFromDeclarator(path);
-						if (variableName) {
-							injectSignalName(t, path, variableName, this.filename);
-						}
+					if (!shouldSkipNameInjection(t, args)) {
+						const signalName = getSignalName(path, this.filename);
+						if (signalName) injectSignalName(t, path, signalName);
 					}
 				}
 			},

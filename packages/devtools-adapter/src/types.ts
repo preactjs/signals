@@ -15,14 +15,18 @@ export interface SignalUpdate {
 	signalType: "signal" | "computed" | "effect" | "component";
 	signalName: string;
 	signalId?: string;
-	prevValue?: any;
-	newValue?: any;
+	prevValue?: unknown;
+	newValue?: unknown;
 	timestamp?: number;
 	receivedAt: number;
 	depth?: number;
 	subscribedTo?: string;
 	/** All dependencies this computed/effect currently depends on (with rich info) */
 	allDependencies?: DependencyInfo[];
+	/** Present when this entry was produced by a computed evaluation. */
+	recomputed?: true;
+	/** Whether that computed evaluation changed its output using the runtime's `!==` check. */
+	outputChanged?: boolean;
 }
 
 /**

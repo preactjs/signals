@@ -1,4 +1,4 @@
-import { ReadonlySignal, Signal } from "@preact/signals-core";
+import { ReadonlySignal, Signal, signal } from "@preact/signals-core";
 import { useSignal } from "@preact/signals-react";
 import { useSignals } from "@preact/signals-react/runtime";
 import {
@@ -12,14 +12,14 @@ import {
 
 interface ShowProps<T = boolean> {
 	when: Signal<T> | ReadonlySignal<T> | (() => T);
-	fallback?: ReactNode;
+	fallback?: ReactNode | (() => ReactNode);
 	children: ReactNode | ((value: NonNullable<T>) => ReactNode);
 }
 
 const Item = (props: any) => {
 	useSignals();
 	return typeof props.children === "function"
-		? props.children(props.v, props.i)
+		? props.children(props.v, props.i ? props.i.value : undefined)
 		: props.children;
 };
 
@@ -29,18 +29,25 @@ export function Show<T = boolean>(props: ShowProps<T>): JSX.Element | null {
 	useSignals();
 	const value =
 		typeof props.when === "function" ? props.when() : props.when.value;
-	if (!value) return (props.fallback as JSX.Element) || null;
+	if (!value) {
+		const fallback = props.fallback;
+		return (
+			typeof fallback === "function" ? fallback() : fallback
+		) as JSX.Element | null;
+	}
 	return <Item v={value} children={props.children} />;
 }
 
 Show.displayName = "Show";
 
+type ForEach<T> =
+	| ReadonlyArray<T>
+	| Signal<ReadonlyArray<T>>
+	| ReadonlySignal<ReadonlyArray<T>>;
+
 interface ForProps<T> {
-	each:
-		| Signal<Array<T>>
-		| ReadonlySignal<Array<T>>
-		| (() => Array<T> | Signal<Array<T>> | ReadonlySignal<Array<T>>);
-	fallback?: ReactNode;
+	each: ForEach<T> | (() => ForEach<T>);
+	fallback?: ReactNode | (() => ReactNode);
 	getKey?: (item: T, index: number) => string | number;
 	children: (value: T, index: number) => ReactNode;
 }
@@ -49,26 +56,38 @@ export function For<T>(props: ForProps<T>): JSX.Element | null {
 	useSignals();
 	const cache = useMemo(() => new Map(), []);
 	const list = (typeof props.each === "function" ? props.each() : props.each) as
-		| Signal<Array<T>>
-		| Array<T>;
+		| Signal<ReadonlyArray<T>>
+		| ReadonlyArray<T>;
 
 	const listValue = list instanceof Signal ? list.value : list;
 
-	if (!listValue.length) return (props.fallback as JSX.Element) || null;
+	if (!listValue.length) {
+		const fallback = props.fallback;
+		return (
+			typeof fallback === "function" ? fallback() : fallback
+		) as JSX.Element | null;
+	}
 
 	const removed = new Set(cache.keys());
 
 	const items = listValue.map((value, index) => {
 		removed.delete(value);
-		if (!cache.has(value)) {
+		let entry = cache.get(value);
+		if (!entry) {
+			const i = signal(index);
 			const key = props.getKey ? props.getKey(value, index) : index;
-			const result = (
-				<Item v={value} key={key} i={index} children={props.children} />
+			const vnode = (
+				<Item v={value} key={key} i={i} children={props.children} />
 			);
-			cache.set(value, result);
-			return result;
+			entry = { vnode, i };
+			cache.set(value, entry);
+		} else if (entry.i.peek() !== index) {
+			// Index changed (e.g. an earlier item was removed/reordered). Push the
+			// new index through the per-item signal so the cached vnode is reused
+			// and the child re-renders reactively instead of being recreated.
+			entry.i.value = index;
 		}
-		return cache.get(value);
+		return entry.vnode;
 	});
 
 	removed.forEach(value => {

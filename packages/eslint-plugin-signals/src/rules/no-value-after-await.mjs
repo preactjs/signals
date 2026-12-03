@@ -43,6 +43,13 @@ const rule = {
 			return false;
 		}
 
+		function isWithin(node, ancestor) {
+			for (let current = node; current; current = current.parent) {
+				if (current === ancestor) return true;
+			}
+			return false;
+		}
+
 		function enterFunction(node) {
 			scopeStack.push({ isAsync: node.async === true, hasSeenAwait: false });
 		}
@@ -124,20 +131,42 @@ const rule = {
 				exitFunction();
 			},
 
-			AwaitExpression() {
+			// The awaited operand is evaluated before the function suspends.
+			"AwaitExpression:exit"() {
 				const scope = currentScope();
 				if (scope?.isAsync) scope.hasSeenAwait = true;
 			},
 
 			ForOfStatement(node) {
-				if (node.await) {
-					const scope = currentScope();
-					if (scope?.isAsync) scope.hasSeenAwait = true;
+				// The iterable of a `for await` is evaluated before its first await.
+				const scope = currentScope();
+				// An earlier for-await in this function has already suspended.
+				if (scope?.forAwaitIterable) {
+					scope.hasSeenAwait = true;
+					scope.forAwaitIterable = null;
+				}
+				if (node.await && scope?.isAsync && !scope.hasSeenAwait) {
+					scope.forAwaitIterable = node.right;
+				}
+			},
+
+			"ForOfStatement:exit"(node) {
+				const scope = currentScope();
+				if (node.await && scope?.isAsync) {
+					scope.hasSeenAwait = true;
+					scope.forAwaitIterable = null;
 				}
 			},
 
 			MemberExpression(node) {
 				const scope = currentScope();
+				if (
+					scope?.forAwaitIterable &&
+					!isWithin(node, scope.forAwaitIterable)
+				) {
+					scope.hasSeenAwait = true;
+					scope.forAwaitIterable = null;
+				}
 				if (!scope?.isAsync || !scope.hasSeenAwait) return;
 
 				if (

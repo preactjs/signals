@@ -9,6 +9,7 @@ import {
 import type { ReadonlySignal } from "@preact/signals";
 import {
 	createElement,
+	isValidElement,
 	createRef,
 	render,
 	createContext,
@@ -42,6 +43,29 @@ describe("@preact/signals", () => {
 		it("should have computed inherit from Signal", () => {
 			expect(computed(() => 0)).to.be.instanceof(Signal);
 		});
+	});
+
+	it("should use Preact's VNode marker for signals and computeds", () => {
+		const count = signal(2);
+		const doubled = computed(() => count.value * 2);
+		const marker = createElement("span", null).constructor;
+
+		expect(count.constructor).to.equal(marker);
+		expect(doubled.constructor).to.equal(marker);
+		expect(isValidElement(count)).to.equal(true);
+		expect(isValidElement(doubled)).to.equal(true);
+
+		render(
+			<div>
+				{count}/{doubled}
+			</div>,
+			scratch
+		);
+		expect(scratch.textContent).to.equal("2/4");
+		act(() => {
+			count.value = 3;
+		});
+		expect(scratch.textContent).to.equal("3/6");
 	});
 
 	describe("SignalValue bindings", () => {
@@ -382,6 +406,41 @@ describe("@preact/signals", () => {
 			expect(spy).toHaveBeenCalledOnce();
 		});
 
+		it("should not subscribe to signals read by DOM property getters", () => {
+			const tag = `x-signal-value-${Math.random().toString(36).slice(2)}`;
+
+			class SignalValueElement extends HTMLElement {
+				internalValue = signal("initial");
+
+				get value() {
+					return this.internalValue.value;
+				}
+
+				set value(value: string) {
+					this.internalValue.value = value;
+				}
+			}
+
+			customElements.define(tag, SignalValueElement);
+
+			const renderSpy = vi.fn();
+			function App() {
+				renderSpy();
+				return createElement(tag, { value: "initial render" });
+			}
+
+			render(<App />, scratch);
+			const element = scratch.firstElementChild as SignalValueElement;
+			expect(element.value).to.equal("initial render");
+			renderSpy.mockClear();
+
+			element.internalValue.value = "user edit";
+			rerender();
+
+			expect(renderSpy).not.toHaveBeenCalled();
+			expect(element.value).to.equal("user edit");
+		});
+
 		it("should minimize rerenders when passing signals through context", () => {
 			function spyOn<P = { children?: ComponentChildren }>(
 				c: FunctionComponent<P>
@@ -573,6 +632,25 @@ describe("@preact/signals", () => {
 			});
 
 			expect(scratch.firstChild).to.have.property("checked", false);
+		});
+
+		it("should dispose the updater when re-rendering without any signal props", async () => {
+			const s = signal("bound");
+			// @ts-ignore
+			render(<input value={s} />, scratch);
+			expect(scratch.firstChild).to.have.property("value", "bound");
+
+			// Re-render the same element with no signal props at all.
+			render(<input value="plain" />, scratch);
+			expect(scratch.firstChild).to.have.property("value", "plain");
+
+			// The old binding must be disposed; a write to the previously bound
+			// signal must not clobber what Preact rendered.
+			act(() => {
+				s.value = "stale write";
+			});
+			await sleep();
+			expect(scratch.firstChild).to.have.property("value", "plain");
 		});
 
 		it("should update props without re-rendering", async () => {
@@ -787,6 +865,121 @@ describe("@preact/signals", () => {
 			expect(div.hasAttribute("title")).to.equal(true);
 			expect(div.getAttribute("title")).to.equal("");
 			expect(spy).not.toHaveBeenCalled();
+		});
+
+		// https://github.com/preactjs/signals/issues/923
+		it("should not re-apply unchanged signal props when parent rerenders", () => {
+			const count = signal(0);
+			const width = signal(200);
+
+			function App() {
+				return (
+					<div>
+						<p>{count.value}</p>
+						{/* @ts-ignore */}
+						<canvas width={width} />
+					</div>
+				);
+			}
+
+			render(<App />, scratch);
+
+			const canvas = scratch.querySelector("canvas") as HTMLCanvasElement;
+			const setAttributeSpy = vi.spyOn(canvas, "setAttribute");
+
+			act(() => {
+				count.value++;
+			});
+
+			// Parent rerendered but width signal didn't change — Preact must
+			// not re-apply the attribute, otherwise non-idempotent setters
+			// like canvas width/height (which reset the bitmap to transparent
+			// even when the value is unchanged) would be triggered redundantly.
+			const widthCalls = setAttributeSpy.mock.calls.filter(
+				([name]) => name === "width"
+			);
+			expect(widthCalls).to.have.length(0);
+		});
+
+		// https://github.com/preactjs/signals/issues/923 — changed-signal variant:
+		// the binding effect already wrote the new value to the DOM, so a later
+		// parent rerender must not re-apply it either.
+		it("should not re-apply signal props the binding effect already wrote when parent rerenders", () => {
+			const count = signal(0);
+			const width = signal(200);
+
+			function App() {
+				return (
+					<div>
+						<p>{count.value}</p>
+						{/* @ts-ignore */}
+						<canvas width={width} />
+					</div>
+				);
+			}
+
+			render(<App />, scratch);
+
+			const canvas = scratch.querySelector("canvas") as HTMLCanvasElement;
+
+			// The binding effect applies the new width directly to the DOM.
+			act(() => {
+				width.value = 300;
+			});
+			expect(canvas.getAttribute("width")).to.equal("300");
+
+			const setAttributeSpy = vi.spyOn(canvas, "setAttribute");
+
+			act(() => {
+				count.value++;
+			});
+
+			const widthCalls = setAttributeSpy.mock.calls.filter(
+				([name]) => name === "width"
+			);
+			expect(widthCalls).to.have.length(0);
+		});
+
+		it("should not strand the DOM at a stale value when a re-render reuses the node while a signal prop update is pending", async () => {
+			const disabled = signal(false);
+			const spy = vi.fn();
+
+			function App({ n }: { n: number }) {
+				spy();
+				// App never reads disabled.value, so it does not re-render when
+				// `disabled` changes — the prop-binding effect is the only updater.
+				return (
+					<div data-n={n}>
+						{/* @ts-ignore */}
+						<button disabled={disabled} />
+					</div>
+				);
+			}
+
+			render(<App n={1} />, scratch);
+			const button = scratch.querySelector("button") as HTMLButtonElement;
+			expect(button.disabled).to.equal(false);
+
+			// The binding effect writes straight to the DOM; App never re-renders,
+			// so Preact's recorded baseline (oldVNode.props.disabled) stays `false`.
+			act(() => {
+				disabled.value = true;
+			});
+			expect(button.disabled).to.equal(true);
+			expect(spy).toHaveBeenCalledOnce();
+
+			// Schedule the binding effect back to `false`, then re-render for an
+			// unrelated reason (n changed) while that update is still pending.
+			// Preact reuses the button and its prop diff compares the stale
+			// baseline (false) against disabled.peek() (false) — and skips.
+			disabled.value = false;
+			render(<App n={2} />, scratch);
+			expect(scratch.querySelector("button")).to.equal(button);
+
+			// Let the pending binding effect flush.
+			await sleep();
+
+			expect(button.disabled).to.equal(false);
 		});
 	});
 
@@ -1076,8 +1269,9 @@ describe("@preact/signals", () => {
 			function App() {
 				useSignalEffect(() => {
 					const value = sig.value;
-					spy(value, ref.current);
-					return () => cleanup(value, ref.current);
+					const el = ref.current;
+					spy(value, el);
+					return () => cleanup(value, el);
 				});
 				return <p ref={ref}>{sig.value}</p>;
 			}
@@ -1100,6 +1294,35 @@ describe("@preact/signals", () => {
 			expect(spy).not.toHaveBeenCalled();
 			expect(cleanup).toHaveBeenCalledOnce();
 			expect(cleanup).toHaveBeenCalledWith("foo", child);
+		});
+		it("should not re-run for a component the same update unmounted", async () => {
+			const sig = signal<{ name: string } | null>({ name: "foo" });
+			const spy = vi.fn();
+
+			function Child() {
+				useSignalEffect(() => {
+					spy(sig.value && sig.value.name);
+				});
+				return <p>{sig.value!.name}</p>;
+			}
+			function App() {
+				return <div>{sig.value ? <Child /> : "none"}</div>;
+			}
+
+			render(<App />, scratch);
+			await sleep(100);
+			expect(spy).toHaveBeenCalledOnce();
+			spy.mockClear();
+
+			// Unmounts Child and notifies its effect. Preact 11 runs the passive
+			// cleanup that disposes the effect after paint, so the queued re-run
+			// must not reach the unmounted component.
+			sig.value = null;
+			rerender();
+			await sleep(150);
+
+			expect(scratch.innerHTML).to.equal("<div>none</div>");
+			expect(spy).not.toHaveBeenCalled();
 		});
 	});
 

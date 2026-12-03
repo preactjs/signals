@@ -1,5 +1,11 @@
-import { options, Component, isValidElement, Fragment } from "preact";
-import { useRef, useMemo, useEffect } from "preact/hooks";
+import {
+	options,
+	Component,
+	createElement,
+	isValidElement,
+	Fragment,
+} from "preact";
+import { useRef, useMemo, useEffect, useLayoutEffect } from "preact/hooks";
 import {
 	signal,
 	computed,
@@ -7,8 +13,12 @@ import {
 	effect,
 	action,
 	createModel,
+	asyncComputed,
+	type AsyncComputedFn,
+	type AsyncComputedSignal,
 	type Model,
 	type ModelConstructor,
+	type ModelFactory,
 	Signal,
 	type ReadonlySignal,
 	untracked,
@@ -31,8 +41,12 @@ export {
 	batch,
 	effect,
 	action,
+	asyncComputed,
+	type AsyncComputedFn,
+	type AsyncComputedSignal,
 	type Model,
 	type ModelConstructor,
+	type ModelFactory,
 	createModel,
 	Signal,
 	type ReadonlySignal,
@@ -45,6 +59,7 @@ const DEVTOOLS_ENABLED =
 const HAS_PENDING_UPDATE = 1 << 0;
 const HAS_HOOK_STATE = 1 << 1;
 const HAS_COMPUTEDS = 1 << 2;
+const IS_UNMOUNTED = 1 << 3;
 
 let oldNotify: (this: Effect) => void,
 	effectsQueue: Array<Effect> = [],
@@ -108,6 +123,7 @@ function SignalValue(this: AugmentedComponent, { data }: { data: Signal }) {
 	// Store the props.data signal in another signal so that
 	// passing a new signal reference re-runs the text computed:
 	const currentSignal = useSignal(data);
+	currentSignal.name = "ReactiveDom";
 	currentSignal.value = data;
 
 	const [isText, s] = useMemo(() => {
@@ -174,7 +190,10 @@ function SignalValue(this: AugmentedComponent, { data }: { data: Signal }) {
 SignalValue.displayName = "ReactiveTextNode";
 
 Object.defineProperties(Signal.prototype, {
-	constructor: { configurable: true, value: undefined },
+	constructor: {
+		configurable: true,
+		value: createElement(Fragment, null).constructor,
+	},
 	type: { configurable: true, value: SignalValue },
 	props: {
 		configurable: true,
@@ -197,6 +216,12 @@ Object.defineProperties(Signal.prototype, {
 
 /** Inject low-level property/attribute bindings for Signals into Preact's diff */
 hook(OptionsTypes.DIFF, (old, vnode) => {
+	// A component's tracking scope ends when its render function returns. The
+	// next VNode's DIFF hook is the first opportunity to stop tracking before
+	// Preact begins reconciling the returned VNode.
+	setCurrentUpdater();
+	currentComponent = undefined;
+
 	if (typeof vnode.type === "string") {
 		let signalProps: Record<string, any> | undefined;
 
@@ -232,11 +257,7 @@ hook(OptionsTypes.RENDER, (old, vnode) => {
 			updater = component._updater;
 			if (updater === undefined) {
 				component._updater = updater = createUpdater(
-					() => {
-						if (DEVTOOLS_ENABLED) updater!._debugCallback?.call(updater);
-						component._updateFlags |= HAS_PENDING_UPDATE;
-						component.setState({});
-					},
+					createComponentUpdateCallback(component),
 					typeof vnode.type === "function"
 						? vnode.type.displayName || vnode.type.name
 						: ""
@@ -248,6 +269,14 @@ hook(OptionsTypes.RENDER, (old, vnode) => {
 		setCurrentUpdater(updater);
 	}
 });
+
+function createComponentUpdateCallback(component: AugmentedComponent) {
+	return function (this: Effect) {
+		if (DEVTOOLS_ENABLED) this._debugCallback?.call(this);
+		component._updateFlags |= HAS_PENDING_UPDATE;
+		component.setState({});
+	};
+}
 
 /** Finish current updater if a component errors */
 hook(OptionsTypes.CATCH_ERROR, (old, error, vnode, oldVNode) => {
@@ -268,18 +297,24 @@ hook(OptionsTypes.DIFFED, (old, vnode) => {
 	if (typeof vnode.type === "string" && (dom = vnode.__e as Element)) {
 		let props = vnode.__np;
 		let renderedProps = vnode.props;
-		if (props) {
-			let updaters = dom._updaters;
-			if (updaters) {
-				for (let prop in updaters) {
-					let updater = updaters[prop];
-					if (updater !== undefined && !(prop in props)) {
-						updater._dispose();
-						// @todo we could just always invoke _dispose() here
-						updaters[prop] = undefined;
-					}
+		let updaters = dom._updaters;
+		if (updaters) {
+			// Dispose updaters for props that are no longer bound to a signal.
+			// This must also run when the re-render carried no signal props at
+			// all (`vnode.__np` is undefined), otherwise the stale updater stays
+			// subscribed and keeps writing the old signal's values into the DOM.
+			for (let prop in updaters) {
+				let updater = updaters[prop];
+				if (updater !== undefined && (!props || !(prop in props))) {
+					updater._dispose();
+					// @todo we could just always invoke _dispose() here
+					updaters[prop] = undefined;
 				}
-			} else {
+			}
+		}
+
+		if (props) {
+			if (!updaters) {
 				updaters = {};
 				dom._updaters = updaters;
 			}
@@ -293,10 +328,6 @@ hook(OptionsTypes.DIFFED, (old, vnode) => {
 				} else {
 					updater._update(signal, renderedProps);
 				}
-			}
-
-			for (let prop in props) {
-				renderedProps[prop] = props[prop];
 			}
 		}
 	}
@@ -317,25 +348,21 @@ function createPropUpdater(
 		dom.ownerSVGElement === undefined;
 
 	const changeSignal = signal(propSignal);
-	// Track the last value we know was applied to the DOM, so we can skip
-	// redundant updates without writing back to vnode.props (which would
-	// clobber the Signal reference and break unmount/remount cycles).
-	let lastRenderedValue: any = propSignal.peek();
 	return {
 		_update: (newSignal: Signal, newProps: typeof props) => {
 			changeSignal.value = newSignal;
 			props = newProps;
-			lastRenderedValue = newSignal.peek();
 		},
 		_dispose: effect(function (this: Effect) {
 			this._notify = notifyDomUpdates;
 			const value = changeSignal.value.value;
 			// If Preact just rendered this value, don't render it again:
-			if (lastRenderedValue === value) {
-				lastRenderedValue = undefined;
-				return;
-			}
-			lastRenderedValue = undefined;
+			if (props[prop] === value) return;
+			// Write the value back into the rendered props so that Preact's next
+			// diff compares against what is actually in the DOM. The Signal
+			// reference itself lives in vnode.__np and is restored into props by
+			// the UNMOUNT hook, so this never clobbers it.
+			props[prop] = value;
 			if (setAsProperty) {
 				// @ts-ignore-next-line silly
 				dom[prop] = value;
@@ -365,10 +392,24 @@ hook(OptionsTypes.UNMOUNT, (old, vnode: VNode) => {
 				}
 			}
 		}
+		// Restore Signal references into vnode.props so that, if this vnode
+		// instance is reused for a remount, the DIFF hook can re-detect the
+		// signal-bound props (they were replaced with peeked values during diff).
+		let signalProps = vnode.__np;
+		if (signalProps) {
+			let props = vnode.props;
+			for (let prop in signalProps) {
+				props[prop] = signalProps[prop];
+			}
+		}
 		vnode.__np = undefined;
 	} else {
 		let component = vnode.__c;
 		if (component) {
+			// Preact 11 defers passive (useEffect) cleanups of unmounted components
+			// until after paint, so useSignalEffect's effect() stays subscribed for
+			// a frame. Flag the owner so queued re-runs become no-ops.
+			component._updateFlags |= IS_UNMOUNTED;
 			const updater = component._updater;
 			if (updater) {
 				component._updater = undefined;
@@ -379,9 +420,13 @@ hook(OptionsTypes.UNMOUNT, (old, vnode: VNode) => {
 	old(vnode);
 });
 
+// Preact can flush pending hook effects while a component is rendering,
+// those effects must not subscribe that component.
+hook(OptionsTypes.FLUSH_EFFECTS, old => untracked(old));
+
 /** Mark components that use hook state so we can skip sCU optimization. */
 hook(OptionsTypes.HOOK, (old, component, index, type) => {
-	if (type < 3 || type === 9)
+	if (type < 3)
 		(component as AugmentedComponent)._updateFlags |= HAS_HOOK_STATE;
 	old(component, index, type);
 });
@@ -450,6 +495,96 @@ export function useComputed<T>(compute: () => T, options?: SignalOptions<T>) {
 	return useMemo(() => computed<T>(() => $compute.current(), options), []);
 }
 
+export interface UseAsyncComputedOptions<T> extends SignalOptions<
+	T | undefined
+> {
+	/** Rethrow the current error during render. Defaults to true. */
+	throwOnError?: boolean;
+	/**
+	 * Suspend while an externally owned instance has no value. Hook-created
+	 * instances cannot suspend on initial mount because hook state is discarded
+	 * when the component suspends. Defaults to false.
+	 */
+	suspend?: boolean;
+}
+
+type OwnedAsyncComputedOptions<T> = Omit<
+	UseAsyncComputedOptions<T>,
+	"suspend"
+> & { suspend?: false };
+
+/** Create and own an async computed for the lifetime of this component. */
+export function useAsyncComputed<T>(
+	compute: AsyncComputedFn<T>,
+	options?: OwnedAsyncComputedOptions<T>
+): AsyncComputedSignal<T>;
+/** Observe a model- or otherwise externally-owned async computed. */
+export function useAsyncComputed<T>(
+	instance: AsyncComputedSignal<T>,
+	options?: UseAsyncComputedOptions<T>
+): AsyncComputedSignal<T>;
+export function useAsyncComputed<T>(
+	source: AsyncComputedFn<T> | AsyncComputedSignal<T>,
+	options?: UseAsyncComputedOptions<T>
+): AsyncComputedSignal<T> {
+	const $compute = useRef(typeof source === "function" ? source : undefined);
+	if (typeof source === "function") $compute.current = source;
+
+	// Keep callback work out of render. An abandoned or server render only owns
+	// this local activation signal and never subscribes to application state.
+	const activation = useMemo(
+		() => (typeof source === "function" ? signal(false) : undefined),
+		[]
+	);
+	const idle = useMemo(
+		() => (activation ? new Promise<never>(() => {}) : undefined),
+		[]
+	);
+	const owned = useMemo(
+		() =>
+			activation
+				? asyncComputed<T>(
+						() =>
+							activation.value
+								? ($compute.current as AsyncComputedFn<T>)()
+								: (idle as Promise<never>),
+						options
+					)
+				: undefined,
+		[]
+	);
+	const instance = (owned || source) as AsyncComputedSignal<T>;
+	useLayoutEffect(() => {
+		if (!owned || !activation) return;
+
+		activation.value = true;
+		return () => {
+			activation.value = false;
+			// Strict effects can clean up and restart the same hook state. Defer
+			// final disposal so a same-turn restart can reactivate it.
+			queueMicrotask(() => {
+				if (!activation.peek()) instance.dispose();
+			});
+		};
+	}, [instance]);
+
+	if (options?.throwOnError !== false && instance.failed.value) {
+		const error = instance.error.value;
+		throw error === undefined
+			? new Error("Async computed failed without an error")
+			: error;
+	}
+	if (
+		owned === undefined &&
+		options?.suspend &&
+		!instance.settled.value &&
+		instance.settlement
+	) {
+		throw instance.settlement;
+	}
+	return instance;
+}
+
 function safeRaf(callback: () => void) {
 	const done = () => {
 		clearTimeout(timeout);
@@ -506,10 +641,12 @@ export function useSignalEffect(
 ) {
 	const callback = useRef(cb);
 	callback.current = cb;
+	const owner = currentComponent;
 
 	useEffect(() => {
 		return effect(function (this: Effect) {
 			this._notify = notifyEffects;
+			if (owner && owner._updateFlags & IS_UNMOUNTED) return;
 			return callback.current();
 		}, options);
 	}, []);

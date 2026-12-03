@@ -5,6 +5,7 @@ import {
 	effect,
 	batch,
 	createModel,
+	action,
 	Signal,
 	untracked,
 	ReadonlySignal,
@@ -648,6 +649,29 @@ describe("effect()", () => {
 		expect(spy).toHaveBeenCalledOnce();
 	});
 
+	it("keeps unrelated effects reactive when self-disposal cleanup throws", () => {
+		const source = signal(0);
+		let observed = -1;
+		const stop = effect(() => {
+			observed = source.value;
+		});
+
+		expect(() =>
+			effect(function () {
+				this.dispose();
+				return () => {
+					throw new Error("Cleanup failed");
+				};
+			})
+		).toThrow("Cleanup failed");
+
+		source.value = 1;
+		stop();
+
+		expect(source.value).toBe(1);
+		expect(observed).toBe(1);
+	});
+
 	it("should not run the effect if the cleanup function disposes it", () => {
 		const a = signal(0);
 		const spy = vi.fn();
@@ -890,6 +914,57 @@ describe("effect()", () => {
 			foo.value = 42;
 		});
 		expect(spy).not.toHaveBeenCalled();
+	});
+
+	it("should not rerun an effect subscribed through a computed for a no-op batch assignment", () => {
+		const foo = signal(42);
+		const double = computed(() => foo.value * 2);
+		const spy = vi.fn(() => {
+			double.value;
+		});
+
+		effect(spy);
+		expect(spy).toHaveBeenCalledOnce();
+		spy.mockClear();
+
+		batch(() => {
+			foo.value = 0;
+			foo.value = 42;
+		});
+
+		expect(spy).not.toHaveBeenCalled();
+	});
+
+	it("should keep unsubscribed computeds coherent when they are read during a reverted batch", () => {
+		const foo = signal("A");
+		const double = computed(() => foo.value + "!");
+		expect(double.value).toBe("A!");
+
+		batch(() => {
+			foo.value = "B";
+			// A lazy read inside the batch observes the intermediate version.
+			expect(double.value).toBe("B!");
+			foo.value = "A";
+		});
+
+		// The next write must not collide with the version observed mid-batch.
+		foo.value = "C";
+		expect(double.value).toBe("C!");
+	});
+
+	it("should keep unsubscribed computeds coherent when they are peeked during a reverted batch", () => {
+		const foo = signal(1);
+		const double = computed(() => foo.value * 2);
+		expect(double.peek()).toBe(2);
+
+		batch(() => {
+			foo.value = 2;
+			expect(double.peek()).toBe(4);
+			foo.value = 1;
+		});
+
+		foo.value = 3;
+		expect(double.peek()).toBe(6);
 	});
 
 	it("should not rerun parent effect if a nested child effect's signal's value changes", () => {
@@ -2643,7 +2718,7 @@ describe("createModel", () => {
 			async incrementAsync(): Promise<void> {
 				this.count.value += 1;
 			},
-			log(message: string): void {},
+			log(_message: string): void {},
 		}));
 
 		const model = new MultiActionModel();
@@ -2678,6 +2753,292 @@ describe("createModel", () => {
 
 		expect(() => new ErrorModel()).to.throw("Factory error");
 		expect(effectRan).to.equal(true); // Effect runs before error is thrown
+	});
+
+	it("should dispose captured effects when model factory throws", () => {
+		const source = signal(0);
+		const cleanup = vi.fn();
+		const callback = vi.fn(() => {
+			source.value;
+			return cleanup;
+		});
+		const BrokenModel = createModel(() => {
+			effect(callback);
+			throw new Error("Factory error");
+		});
+
+		expect(() => new BrokenModel()).to.throw("Factory error");
+		expect(cleanup).toHaveBeenCalledOnce();
+		source.value++;
+		expect(callback).toHaveBeenCalledOnce();
+	});
+
+	it("should dispose all captured effects even if a cleanup throws", () => {
+		const source = signal(0);
+		const factoryError = new Error("Factory error");
+		const cleanup = vi.fn();
+		const callback = vi.fn(() => {
+			source.value;
+			return cleanup;
+		});
+		const BrokenModel = createModel(() => {
+			effect(() => () => {
+				source.value++;
+				throw new Error("Cleanup error");
+			});
+			effect(callback);
+			throw factoryError;
+		});
+
+		expect(() => new BrokenModel()).to.throw(factoryError);
+		expect(source.value).to.equal(1);
+		expect(cleanup).toHaveBeenCalledOnce();
+		source.value++;
+		expect(callback).toHaveBeenCalledOnce();
+	});
+
+	it("should keep the factory error when an effect re-run by disposal throws", () => {
+		const source = signal(0);
+		const factoryError = new Error("Factory error");
+		const dispose = effect(() => {
+			if (source.value > 0) throw new Error("Unrelated effect error");
+		});
+		const BrokenModel = createModel(() => {
+			effect(() => () => {
+				source.value++;
+			});
+			throw factoryError;
+		});
+
+		expect(() => new BrokenModel()).to.throw(factoryError);
+		expect(source.value).to.equal(1);
+		dispose();
+	});
+
+	describe("nested model factory errors", () => {
+		function spiedEffect(source: Signal<number>) {
+			const run = vi.fn();
+			let disposeSpy: ReturnType<typeof vi.fn> | undefined;
+			effect(function (this: { dispose: () => void }) {
+				disposeSpy ??= vi.spyOn(this, "dispose") as any;
+				source.value;
+				run();
+			});
+			return { run, dispose: () => disposeSpy! };
+		}
+
+		it("keeps the outer model's effects alive when it catches the inner error", () => {
+			const source = signal(0);
+			let outerEffect!: ReturnType<typeof spiedEffect>;
+			let innerEffect!: ReturnType<typeof spiedEffect>;
+
+			const InnerModel = createModel(() => {
+				innerEffect = spiedEffect(source);
+				throw new Error("Inner error");
+			});
+			const OuterModel = createModel(() => {
+				outerEffect = spiedEffect(source);
+				try {
+					new InnerModel();
+				} catch {}
+				return {};
+			});
+
+			const outer = new OuterModel();
+			expect(innerEffect.dispose()).toHaveBeenCalledOnce();
+			expect(outerEffect.dispose()).not.toHaveBeenCalled();
+
+			source.value++;
+			expect(outerEffect.run).toHaveBeenCalledTimes(2);
+			expect(innerEffect.run).toHaveBeenCalledOnce();
+
+			outer[Symbol.dispose]();
+			expect(outerEffect.dispose()).toHaveBeenCalledOnce();
+			expect(innerEffect.dispose()).toHaveBeenCalledOnce();
+		});
+
+		it("disposes every effect exactly once when the outer model rethrows", () => {
+			const source = signal(0);
+			let outerEffect!: ReturnType<typeof spiedEffect>;
+			let siblingEffect!: ReturnType<typeof spiedEffect>;
+			let innerEffect!: ReturnType<typeof spiedEffect>;
+
+			const SiblingModel = createModel(() => {
+				siblingEffect = spiedEffect(source);
+				return {};
+			});
+			const InnerModel = createModel(() => {
+				innerEffect = spiedEffect(source);
+				throw new Error("Inner error");
+			});
+			const OuterModel = createModel(() => {
+				outerEffect = spiedEffect(source);
+				new SiblingModel();
+				new InnerModel();
+				return {};
+			});
+
+			expect(() => new OuterModel()).to.throw("Inner error");
+			expect(outerEffect.dispose()).toHaveBeenCalledOnce();
+			expect(siblingEffect.dispose()).toHaveBeenCalledOnce();
+			expect(innerEffect.dispose()).toHaveBeenCalledOnce();
+
+			source.value++;
+			expect(outerEffect.run).toHaveBeenCalledOnce();
+			expect(siblingEffect.run).toHaveBeenCalledOnce();
+			expect(innerEffect.run).toHaveBeenCalledOnce();
+		});
+	});
+
+	it("does not capture effects created inside untracked callbacks", () => {
+		let runs = 0;
+		const cleanup = vi.fn();
+		let disposeEffect!: () => void;
+
+		const TestModel = createModel(() => {
+			const count = signal(0);
+
+			untracked(() => {
+				disposeEffect = effect(() => {
+					count.value;
+					runs++;
+					return cleanup;
+				});
+			});
+
+			return { count };
+		});
+
+		const model = new TestModel();
+		expect(runs).to.equal(1);
+
+		model[Symbol.dispose]();
+		expect(cleanup).not.toHaveBeenCalled();
+
+		model.count.value++;
+		expect(runs).to.equal(2);
+		expect(cleanup).toHaveBeenCalledTimes(1);
+
+		disposeEffect();
+		expect(cleanup).toHaveBeenCalledTimes(2);
+	});
+
+	it("does not capture effects created inside action callbacks", () => {
+		let runs = 0;
+		const cleanup = vi.fn();
+		let disposeEffect!: () => void;
+
+		const TestModel = createModel(() => {
+			const count = signal(0);
+
+			const createExternalEffect = action(() => {
+				disposeEffect = effect(() => {
+					count.value;
+					runs++;
+					return cleanup;
+				});
+			});
+
+			createExternalEffect();
+
+			return { count };
+		});
+
+		const model = new TestModel();
+		expect(runs).to.equal(1);
+
+		model[Symbol.dispose]();
+		expect(cleanup).not.toHaveBeenCalled();
+
+		model.count.value++;
+		expect(runs).to.equal(2);
+		expect(cleanup).toHaveBeenCalledTimes(1);
+
+		disposeEffect();
+		expect(cleanup).toHaveBeenCalledTimes(2);
+	});
+
+	it("lets nested models created inside untracked capture their own effects without promoting them to the outer model", () => {
+		let outerRuns = 0;
+		let innerRuns = 0;
+		const outerCleanup = vi.fn();
+		const innerCleanup = vi.fn();
+
+		const InnerModel = createModel(() => {
+			const count = signal(0);
+
+			effect(() => {
+				count.value;
+				innerRuns++;
+				return innerCleanup;
+			});
+
+			return { count };
+		});
+
+		const OuterModel = createModel(() => {
+			const outerCount = signal(0);
+
+			effect(() => {
+				outerCount.value;
+				outerRuns++;
+				return outerCleanup;
+			});
+
+			const inner = untracked(() => new InnerModel());
+			return { outerCount, inner };
+		});
+
+		const outer = new OuterModel();
+		expect(outerRuns).to.equal(1);
+		expect(innerRuns).to.equal(1);
+
+		outer[Symbol.dispose]();
+		expect(outerCleanup).toHaveBeenCalledTimes(1);
+		expect(innerCleanup).not.toHaveBeenCalled();
+
+		outer.outerCount.value++;
+		expect(outerRuns).to.equal(1);
+
+		outer.inner.count.value++;
+		expect(innerRuns).to.equal(2);
+		expect(innerCleanup).toHaveBeenCalledTimes(1);
+
+		outer.inner[Symbol.dispose]();
+		expect(innerCleanup).toHaveBeenCalledTimes(2);
+	});
+
+	it("restores model effect capture when untracked callbacks throw inside model factories", () => {
+		let runs = 0;
+		const cleanup = vi.fn();
+
+		const TestModel = createModel(() => {
+			const count = signal(0);
+
+			try {
+				untracked(() => {
+					throw new Error("transient");
+				});
+			} catch {}
+
+			effect(() => {
+				count.value;
+				runs++;
+				return cleanup;
+			});
+
+			return { count };
+		});
+
+		const model = new TestModel();
+		expect(runs).to.equal(1);
+
+		model[Symbol.dispose]();
+		expect(cleanup).toHaveBeenCalledTimes(1);
+
+		model.count.value++;
+		expect(runs).to.equal(1);
+		expect(cleanup).toHaveBeenCalledTimes(1);
 	});
 
 	describe("model composition", () => {
@@ -3086,5 +3447,206 @@ describe("createModel", () => {
 			userModel.setUserId("user_2");
 			expect(userModel.userId.value).to.equal("user_2");
 		});
+	});
+
+	it("should wrap class prototype methods as actions", () => {
+		let effectRunCount = 0;
+		class Counter {
+			first = signal(0);
+			second = signal(0);
+			incrementBoth() {
+				this.first.value += 1;
+				this.second.value += 1;
+			}
+		}
+
+		const CounterModel = createModel(() => new Counter());
+		const counter = new CounterModel();
+
+		const dispose = effect(() => {
+			effectRunCount++;
+			counter.first.value;
+			counter.second.value;
+		});
+		expect(effectRunCount).to.equal(1);
+
+		counter.incrementBoth();
+		expect(effectRunCount).to.equal(2);
+		dispose();
+	});
+
+	it("should wrap methods inherited from a base class", () => {
+		let effectRunCount = 0;
+		class Base {
+			first = signal(0);
+			setFirst() {
+				this.first.value += 1;
+			}
+		}
+		class Counter extends Base {
+			second = signal(0);
+			incrementBoth() {
+				this.setFirst();
+				this.second.value += 1;
+			}
+		}
+
+		const CounterModel = createModel(() => new Counter());
+		const counter = new CounterModel();
+
+		const dispose = effect(() => {
+			effectRunCount++;
+			counter.first.value;
+			counter.second.value;
+		});
+		expect(effectRunCount).to.equal(1);
+
+		counter.incrementBoth();
+		expect(effectRunCount).to.equal(2);
+		dispose();
+	});
+
+	it("should not track class model actions called inside effects", () => {
+		class Store {
+			input = signal("a");
+			log = signal<string[]>([]);
+			record() {
+				this.log.value = [...this.log.value, this.input.value];
+			}
+		}
+
+		const StoreModel = createModel(() => new Store());
+		const store = new StoreModel();
+
+		let effectRunCount = 0;
+		const dispose = effect(() => {
+			effectRunCount++;
+			store.record();
+		});
+		expect(effectRunCount).to.equal(1);
+
+		// The action's reads are untracked, so the effect does not subscribe to
+		// the signals the action reads/writes and must not self-notify.
+		store.input.value = "b";
+		expect(effectRunCount).to.equal(1);
+		dispose();
+	});
+
+	it("should skip accessor properties instead of crashing on them", () => {
+		const CounterModel = createModel(() => ({
+			count: signal(1),
+			get incrementByTen() {
+				return () => (this.count.value += 10);
+			},
+		}));
+
+		const counter = new CounterModel();
+
+		expect(typeof counter.incrementByTen).to.equal("function");
+		expect(counter.incrementByTen()).to.equal(11);
+	});
+
+	it("should leave nested built-ins and signals untouched", () => {
+		const count = signal(0);
+		const doubled = computed(() => count.value * 2);
+		const map = new Map<string, number>();
+		const date = new Date(0);
+		const list = [1, 2];
+		const Model = createModel(() => ({
+			count,
+			doubled,
+			nested: { map, date, list } as any,
+		}));
+
+		const model = new Model();
+
+		expect(model.count).to.equal(count);
+		expect(model.doubled).to.equal(doubled);
+		expect(Object.getOwnPropertyNames(count)).not.to.include("peek");
+		expect(Object.getOwnPropertyNames(doubled)).not.to.include("peek");
+		expect(Object.getOwnPropertyNames(map)).to.deep.equal([]);
+		expect(Object.getOwnPropertyNames(date)).to.deep.equal([]);
+		expect(Object.getOwnPropertyNames(list)).to.deep.equal([
+			"0",
+			"1",
+			"length",
+		]);
+		map.set("a", 1);
+		expect(map.get("a")).to.equal(1);
+	});
+
+	it("should neither invoke nor wrap prototype getters", () => {
+		const getter = vi.fn(() => () => "getter");
+		const method = vi.fn(() => "method");
+		class Base {
+			count = signal(0);
+			read() {
+				return method();
+			}
+		}
+		class Counter extends Base {
+			// @ts-expect-error
+			get read() {
+				return getter();
+			}
+		}
+
+		const CounterModel = createModel(() => new Counter());
+		const counter = new CounterModel();
+
+		expect(getter).not.toHaveBeenCalled();
+		expect(Object.prototype.hasOwnProperty.call(counter, "read")).to.equal(
+			false
+		);
+		expect(counter.read()).to.equal("getter");
+		expect(method).not.toHaveBeenCalled();
+	});
+
+	it("should not replace an own field with a shadowed prototype method", () => {
+		const own = vi.fn();
+		const inherited = vi.fn();
+		const Model = createModel(() =>
+			Object.assign(
+				Object.create({ increment: inherited }) as { increment(): void },
+				{
+					count: signal(0),
+					increment: own,
+				}
+			)
+		);
+
+		const model = new Model();
+		model.increment();
+
+		expect(own).toHaveBeenCalledOnce();
+		expect(inherited).not.toHaveBeenCalled();
+	});
+
+	it("should handle class models with circular references", () => {
+		let effectRunCount = 0;
+		class Child {
+			value = signal(0);
+			constructor(public parent: Parent) {}
+			bump() {
+				this.value.value++;
+				this.parent.total.value++;
+			}
+		}
+		class Parent {
+			total = signal(0);
+			child: Child = new Child(this);
+		}
+
+		const ParentModel = createModel(() => new Parent());
+		const parent = new ParentModel();
+
+		const dispose = effect(() => {
+			effectRunCount++;
+			parent.total.value;
+			parent.child.value.value;
+		});
+		parent.child.bump();
+		expect(effectRunCount).to.equal(2);
+		dispose();
 	});
 });

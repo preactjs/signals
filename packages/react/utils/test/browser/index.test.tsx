@@ -118,6 +118,61 @@ describe("@preact/signals-react-utils", () => {
 			expect(scratch.innerHTML).to.eq("<p>Showing</p>");
 		});
 
+		it("Should call function fallback lazily", async () => {
+			const toggle = signal(true)!;
+			let fallbackCalled = false;
+
+			await act(() => {
+				render(
+					<Show
+						when={toggle}
+						fallback={() => {
+							fallbackCalled = true;
+							return <p>Hidden</p>;
+						}}
+					>
+						<p>Shown</p>
+					</Show>
+				);
+			});
+
+			// When condition is true, fallback should NOT have been called
+			expect(fallbackCalled).to.eq(false);
+			expect(scratch.innerHTML).to.eq("<p>Shown</p>");
+
+			await act(() => {
+				toggle.value = false;
+			});
+
+			// Now fallback should have been called
+			expect(fallbackCalled).to.eq(true);
+			expect(scratch.innerHTML).to.eq("<p>Hidden</p>");
+		});
+
+		it("Should reactively show with lazy function fallback", async () => {
+			const toggle = signal(false)!;
+			const Paragraph = (p: any) => <p>{p.children}</p>;
+
+			await act(() => {
+				render(
+					<Show when={toggle} fallback={() => <Paragraph>Hiding</Paragraph>}>
+						<Paragraph>Showing</Paragraph>
+					</Show>
+				);
+			});
+			expect(scratch.innerHTML).to.eq("<p>Hiding</p>");
+
+			await act(() => {
+				toggle.value = true;
+			});
+			expect(scratch.innerHTML).to.eq("<p>Showing</p>");
+
+			await act(() => {
+				toggle.value = false;
+			});
+			expect(scratch.innerHTML).to.eq("<p>Hiding</p>");
+		});
+
 		it("Should reactively show an inline element w/ nested reactivity", async () => {
 			const count = signal(0);
 			const visible = computed(() => count.value > 0)!;
@@ -162,6 +217,62 @@ describe("@preact/signals-react-utils", () => {
 			expect(scratch.innerHTML).to.eq("<p>foo</p><p>bar</p>");
 		});
 
+		it("Should call function fallback lazily", async () => {
+			const list = signal<Array<string>>(["foo", "bar"])!;
+			let fallbackCalled = false;
+			const Paragraph = (p: any) => <p>{p.children}</p>;
+
+			await act(() => {
+				render(
+					<For
+						each={list}
+						fallback={() => {
+							fallbackCalled = true;
+							return <Paragraph>No items</Paragraph>;
+						}}
+					>
+						{item => <Paragraph key={item}>{item}</Paragraph>}
+					</For>
+				);
+			});
+
+			// When list has items, fallback should NOT have been called
+			expect(fallbackCalled).to.eq(false);
+			expect(scratch.innerHTML).to.eq("<p>foo</p><p>bar</p>");
+
+			await act(() => {
+				list.value = [];
+			});
+
+			// Now fallback should have been called
+			expect(fallbackCalled).to.eq(true);
+			expect(scratch.innerHTML).to.eq("<p>No items</p>");
+		});
+
+		it("Should reactively show items with lazy function fallback", async () => {
+			const list = signal<Array<string>>([])!;
+			const Paragraph = (p: any) => <p>{p.children}</p>;
+
+			await act(() => {
+				render(
+					<For each={list} fallback={() => <Paragraph>No items</Paragraph>}>
+						{item => <Paragraph key={item}>{item}</Paragraph>}
+					</For>
+				);
+			});
+			expect(scratch.innerHTML).to.eq("<p>No items</p>");
+
+			await act(() => {
+				list.value = ["foo", "bar"];
+			});
+			expect(scratch.innerHTML).to.eq("<p>foo</p><p>bar</p>");
+
+			await act(() => {
+				list.value = [];
+			});
+			expect(scratch.innerHTML).to.eq("<p>No items</p>");
+		});
+
 		it("Should iterate over a list of signals w/ nested reactivity", async () => {
 			const list = signal<Array<string>>([])!;
 			const test = signal("foo");
@@ -195,6 +306,126 @@ describe("@preact/signals-react-utils", () => {
 			expect(scratch.innerHTML).to.eq(
 				"<p>foo-baz</p><p>bar-baz</p><p>qux-baz</p>"
 			);
+		});
+
+		it("Should accept readonly list types", async () => {
+			const plain: readonly string[] = ["foo", "bar"];
+			const list = signal<readonly string[]>(["baz", "qux"]);
+			const computedList = computed((): readonly string[] => list.value);
+			const Paragraph = (p: any) => <p>{p.children}</p>;
+
+			await act(() => {
+				render(
+					<div>
+						<For each={plain}>{item => <Paragraph>{item}</Paragraph>}</For>
+						<For each={list}>{item => <Paragraph>{item}</Paragraph>}</For>
+						<For each={() => computedList}>
+							{item => <Paragraph>{item}</Paragraph>}
+						</For>
+					</div>
+				);
+			});
+
+			expect(scratch.innerHTML).to.eq(
+				"<div><p>foo</p><p>bar</p><p>baz</p><p>qux</p><p>baz</p><p>qux</p></div>"
+			);
+		});
+
+		it("Should pass updated indexes to reused items after removal", async () => {
+			const alice = { id: "a", label: "Alice" };
+			const bob = { id: "b", label: "Bob" };
+			const carol = { id: "c", label: "Carol" };
+			const list = signal([alice, bob, carol]);
+			const rerender = signal(0);
+			const Paragraph = (p: any) => <p>{p.children}</p>;
+
+			await act(() => {
+				render(
+					<For each={list} getKey={item => item.id}>
+						{(item, index) => (
+							<Paragraph>
+								{item.label}:{index}:{rerender.value}
+							</Paragraph>
+						)}
+					</For>
+				);
+			});
+			expect(scratch.innerHTML).to.eq(
+				"<p>Alice:0:0</p><p>Bob:1:0</p><p>Carol:2:0</p>"
+			);
+
+			await act(() => {
+				list.value = [bob, carol];
+			});
+			await act(() => {
+				rerender.value = 1;
+			});
+			expect(scratch.innerHTML).to.eq("<p>Bob:0:1</p><p>Carol:1:1</p>");
+		});
+
+		it("Should pass updated indexes to object items after removal without getKey", async () => {
+			const alice = { label: "Alice" };
+			const bob = { label: "Bob" };
+			const carol = { label: "Carol" };
+			const list = signal([alice, bob, carol]);
+			const rerender = signal(0);
+			const Paragraph = (p: any) => <p>{p.children}</p>;
+
+			await act(() => {
+				render(
+					<For each={list}>
+						{(item, index) => (
+							<Paragraph>
+								{item.label}:{index}:{rerender.value}
+							</Paragraph>
+						)}
+					</For>
+				);
+			});
+			expect(scratch.innerHTML).to.eq(
+				"<p>Alice:0:0</p><p>Bob:1:0</p><p>Carol:2:0</p>"
+			);
+
+			await act(() => {
+				list.value = [bob, carol];
+			});
+			await act(() => {
+				rerender.value = 1;
+			});
+			expect(scratch.innerHTML).to.eq("<p>Bob:0:1</p><p>Carol:1:1</p>");
+		});
+
+		it("Should preserve DOM identity of reused items after a re-index without getKey", async () => {
+			const alice = { label: "Alice" };
+			const bob = { label: "Bob" };
+			const carol = { label: "Carol" };
+			const list = signal([alice, bob, carol]);
+			const Paragraph = (p: any) => <p>{p.children}</p>;
+
+			await act(() => {
+				render(
+					<For each={list}>
+						{(item, index) => (
+							<Paragraph>
+								{item.label}:{index}
+							</Paragraph>
+						)}
+					</For>
+				);
+			});
+			const bobNodeBefore = scratch.querySelectorAll("p")[1];
+
+			await act(() => {
+				list.value = [bob, carol];
+			});
+
+			// Bob's index changed 1 -> 0. Because the cached element is reused (not
+			// recreated with a new positional key), Bob keeps the very same DOM
+			// node. Recreating the element here would re-key it to 0 and reconcile
+			// Bob into Alice's old node, losing focus/state.
+			const bobNodeAfter = scratch.querySelectorAll("p")[0];
+			expect(scratch.innerHTML).to.eq("<p>Bob:0</p><p>Carol:1</p>");
+			expect(bobNodeAfter).to.equal(bobNodeBefore);
 		});
 
 		it("Should use getKey for stable identity on item removal", async () => {

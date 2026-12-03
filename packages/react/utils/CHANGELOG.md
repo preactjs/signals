@@ -4,6 +4,43 @@
 
 ### Patch Changes
 
+- Updated dependencies [[`e83a981`](https://github.com/preactjs/signals/commit/e83a9815de29d661ebf843c2d34361f3ad4f9ed1)]:
+  - @preact/signals-react@3.12.0
+
+## null
+
+### Patch Changes
+
+- Updated dependencies [[`950b2b8`](https://github.com/preactjs/signals/commit/950b2b81cec0a30af6260a56ec7cc2f55def900e)]:
+  - @preact/signals-react@3.11.1
+
+## null
+
+### Patch Changes
+
+- Updated dependencies [[`6b051b5`](https://github.com/preactjs/signals/commit/6b051b538622951a9bb10ba9655cb4ae12872f9a)]:
+  - @preact/signals-react@3.11.0
+
+## null
+
+### Patch Changes
+
+- Updated dependencies [[`2910fbf`](https://github.com/preactjs/signals/commit/2910fbf302ab2d914ff055f5159a0a75a6b86c49), [`76f9155`](https://github.com/preactjs/signals/commit/76f9155815fe9f2918f98018984f7ec959cc0aea), [`d40746b`](https://github.com/preactjs/signals/commit/d40746be3c7575209d6325ff250c91dd72d6ef18)]:
+  - @preact/signals-core@1.14.4
+  - @preact/signals-react@3.10.3
+
+## null
+
+### Patch Changes
+
+- Updated dependencies [[`e76780c`](https://github.com/preactjs/signals/commit/e76780c7800febc10f57d15cd34166c2f19c65d0), [`beb84c1`](https://github.com/preactjs/signals/commit/beb84c19d67c54d85e68ac033ac797b5792d1f8f)]:
+  - @preact/signals-react@3.10.2
+  - @preact/signals-core@1.14.3
+
+## null
+
+### Patch Changes
+
 - Updated dependencies [[`8732619`](https://github.com/preactjs/signals/commit/873261927b493535cc5e205894b4552b4d2bf7ae), [`054afc1`](https://github.com/preactjs/signals/commit/054afc1c7deef23b48df74941c9ab57235dc894e)]:
   - @preact/signals-react@3.10.1
   - @preact/signals-core@1.14.2

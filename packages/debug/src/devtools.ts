@@ -12,13 +12,17 @@ export interface FormattedSignalUpdate {
 	signalType: "signal" | "computed" | "effect" | "component";
 	signalName: string;
 	signalId: string;
-	prevValue?: any;
-	newValue?: any;
+	prevValue?: unknown;
+	newValue?: unknown;
 	timestamp: number;
 	depth: number;
 	subscribedTo?: string;
 	/** All dependencies this computed/effect currently depends on (with rich info) */
 	allDependencies?: DependencyInfo[];
+	/** Present when this entry was produced by a computed evaluation. */
+	recomputed?: true;
+	/** Whether that computed evaluation changed its output using the runtime's `!==` check. */
+	outputChanged?: boolean;
 }
 
 /** Formatted signal disposal event for external consumers */
@@ -37,8 +41,18 @@ export interface DevToolsMessage {
 		| "SIGNALS_INIT"
 		| "SIGNALS_CONFIG"
 		| "SIGNALS_DISPOSED";
-	payload: any;
+	payload: unknown;
 	timestamp: number;
+}
+
+export interface FormattedDebugConfig {
+	settings: {
+		enabled: boolean;
+		grouped: boolean;
+		consoleLogging: boolean;
+		maxUpdatesPerSecond: number;
+		filterPatterns: string[];
+	};
 }
 
 export interface SignalsDevToolsAPI {
@@ -49,10 +63,10 @@ export interface SignalsDevToolsAPI {
 		callback: (disposals: FormattedSignalDisposed[]) => void
 	) => () => void;
 	onInit: (callback: () => void) => () => void;
-	sendConfig: (config: any) => void;
+	sendConfig: (config: FormattedDebugConfig) => void;
 	sendUpdate: (updateInfo: UpdateInfo[]) => void;
 	sendDisposal: (
-		signal: any,
+		signal: unknown,
 		signalType: "signal" | "computed" | "effect"
 	) => void;
 	isConnected: () => boolean;
@@ -192,7 +206,7 @@ class DevToolsCommunicator {
 		}
 	}
 
-	public sendConfig(config: any) {
+	public sendConfig(config: FormattedDebugConfig) {
 		this.postMessage({
 			type: "SIGNALS_CONFIG",
 			payload: config,

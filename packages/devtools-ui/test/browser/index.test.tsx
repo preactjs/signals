@@ -8,18 +8,30 @@ import {
 	initDevTools,
 	destroyDevTools,
 	getContext,
+	MAX_TIMELINE_BATCHES,
 } from "../../src/index";
 import { Button } from "../../src/components/Button";
 import { EmptyState } from "../../src/components/EmptyState";
 import { Header } from "../../src/components/Header";
+import { PerformanceInsights } from "../../src/components/PerformanceInsights";
 import { SettingsPanel } from "../../src/components/SettingsPanel";
 import { StatusIndicator } from "../../src/components/StatusIndicator";
 import { UpdateItem } from "../../src/components/UpdateItem";
 import { UpdatesContainer } from "../../src/components/UpdatesContainer";
-import { GraphVisualization } from "../../src/components/Graph";
+import { Timeline, MAX_VISIBLE_BATCHES } from "../../src/components/Timeline";
+import {
+	GraphVisualization,
+	calculateFitTransform,
+	calculateGraphBounds,
+	filterGraphToNeighborhood,
+} from "../../src/components/Graph";
+import {
+	derivePerformanceInsights,
+	MAX_RECENT_OCCURRENCES,
+} from "../../src/models/PerformanceInsightsModel";
+import type { PerformanceObservation } from "../../src/models/UpdatesModel";
 import type {
 	DevToolsAdapter,
-	Settings,
 	ConnectionStatus,
 	DependencyInfo,
 } from "@preact/signals-devtools-adapter";
@@ -435,6 +447,25 @@ describe("@preact/signals-devtools-ui", () => {
 			expect(header).to.not.be.null;
 		});
 
+		it("should apply the stored theme on first render", () => {
+			destroyDevTools();
+			localStorage.setItem("signals-devtools-theme", "dark");
+			try {
+				initDevTools(mockAdapter);
+				render(<DevToolsPanel />, scratch);
+
+				const panel = scratch.querySelector<HTMLElement>(".signals-devtools")!;
+				expect(panel.dataset.theme).to.equal("dark");
+
+				act(() => {
+					getContext().themeStore.theme.value = "light";
+				});
+				expect(panel.dataset.theme).to.equal("light");
+			} finally {
+				localStorage.removeItem("signals-devtools-theme");
+			}
+		});
+
 		it("should hide header when hideHeader is true", () => {
 			render(<DevToolsPanel hideHeader />, scratch);
 
@@ -446,9 +477,11 @@ describe("@preact/signals-devtools-ui", () => {
 			render(<DevToolsPanel />, scratch);
 
 			const tabs = scratch.querySelectorAll(".tab");
-			expect(tabs.length).to.equal(2);
+			expect(tabs.length).to.equal(4);
 			expect(tabs[0].textContent).to.equal("Updates");
-			expect(tabs[1].textContent).to.equal("Dependency Graph");
+			expect(tabs[1].textContent).to.equal("Performance");
+			expect(tabs[2].textContent).to.equal("Timeline");
+			expect(tabs[3].textContent).to.equal("Dependency Graph");
 		});
 
 		it("should show updates tab as active by default", () => {
@@ -465,10 +498,24 @@ describe("@preact/signals-devtools-ui", () => {
 			expect(activeTab!.textContent).to.equal("Dependency Graph");
 		});
 
+		it("should show performance tab as active when initialTab is performance", () => {
+			render(<DevToolsPanel initialTab="performance" />, scratch);
+
+			const activeTab = scratch.querySelector(".tab.active");
+			expect(activeTab!.textContent).to.equal("Performance");
+		});
+
+		it("should show timeline tab as active when initialTab is timeline", () => {
+			render(<DevToolsPanel initialTab="timeline" />, scratch);
+
+			const activeTab = scratch.querySelector(".tab.active");
+			expect(activeTab!.textContent).to.equal("Timeline");
+		});
+
 		it("should switch tabs when clicked", () => {
 			render(<DevToolsPanel />, scratch);
 
-			const graphTab = scratch.querySelectorAll(".tab")[1] as HTMLButtonElement;
+			const graphTab = scratch.querySelectorAll(".tab")[3] as HTMLButtonElement;
 			act(() => {
 				graphTab.click();
 			});
@@ -576,6 +623,46 @@ describe("@preact/signals-devtools-ui", () => {
 		});
 	});
 
+	describe("SettingsPanel", () => {
+		beforeEach(() => {
+			initDevTools(mockAdapter);
+		});
+
+		it("should close when Cancel is clicked", () => {
+			render(<SettingsPanel />, scratch);
+
+			const popover = scratch.querySelector<HTMLDivElement>(
+				"#settings-panel-popover"
+			)!;
+			popover.showPopover();
+			expect(popover.matches(":popover-open")).to.be.true;
+
+			const cancelButton = Array.from(scratch.querySelectorAll("button")).find(
+				button => button.textContent === "Cancel"
+			)!;
+			cancelButton.click();
+
+			expect(popover.matches(":popover-open")).to.be.false;
+		});
+
+		it("should apply settings and close when Apply is clicked", () => {
+			render(<SettingsPanel />, scratch);
+
+			const popover = scratch.querySelector<HTMLDivElement>(
+				"#settings-panel-popover"
+			)!;
+			popover.showPopover();
+
+			const applyButton = Array.from(scratch.querySelectorAll("button")).find(
+				button => button.textContent === "Apply"
+			)!;
+			applyButton.click();
+
+			expect(mockAdapter.sendConfig).toHaveBeenCalledOnce();
+			expect(popover.matches(":popover-open")).to.be.false;
+		});
+	});
+
 	describe("UpdatesContainer", () => {
 		beforeEach(() => {
 			initDevTools(mockAdapter);
@@ -610,6 +697,163 @@ describe("@preact/signals-devtools-ui", () => {
 		});
 	});
 
+	describe("Timeline", () => {
+		beforeEach(() => {
+			initDevTools(mockAdapter);
+		});
+
+		it("keeps each runtime callback as an ordered, inspectable cascade", () => {
+			const update = {
+				type: "update" as const,
+				signalType: "signal" as const,
+				signalName: "count",
+				signalId: "signal-count-1",
+				prevValue: 0,
+				newValue: 1,
+				timestamp: 123,
+				receivedAt: 0,
+				depth: 0,
+			};
+			const dependent = {
+				type: "update" as const,
+				signalType: "computed" as const,
+				signalName: "doubled",
+				signalId: "computed-doubled-1",
+				prevValue: 0,
+				newValue: 2,
+				timestamp: 124,
+				receivedAt: 0,
+				depth: 1,
+			};
+
+			mockAdapter._emit("signalUpdate", [update, dependent]);
+			const { timelineBatches } = getContext().updatesStore;
+			expect(timelineBatches.value).to.have.length(1);
+			expect(
+				timelineBatches.value[0].updates.map(item => item.signalId)
+			).to.deep.equal(["signal-count-1", "computed-doubled-1"]);
+			expect(
+				timelineBatches.value[0].updates.map(item => item.sequence)
+			).to.deep.equal([1, 2]);
+			expect(timelineBatches.value[0].updates[0].timestamp).to.equal(123);
+
+			render(<Timeline />, scratch);
+
+			expect(scratch.querySelectorAll(".timeline-batch")).to.have.length(1);
+			expect(scratch.querySelectorAll(".timeline-event")).to.have.length(2);
+			expect(
+				scratch.querySelector(".timeline-event")?.getAttribute("data-signal-id")
+			).to.equal("signal-count-1");
+			expect(scratch.textContent).to.contain("Cascade 1");
+		});
+
+		it("focuses signals by runtime ID instead of merging same-named signals", () => {
+			const makeUpdate = (signalId: string, newValue: number) => ({
+				type: "update" as const,
+				signalType: "signal" as const,
+				signalName: "count",
+				signalId,
+				prevValue: newValue - 1,
+				newValue,
+				receivedAt: 0,
+				depth: 0,
+			});
+			mockAdapter._emit("signalUpdate", [makeUpdate("count-a", 1)]);
+			mockAdapter._emit("signalUpdate", [makeUpdate("count-b", 2)]);
+			render(<Timeline />, scratch);
+
+			const focus = scratch.querySelector(
+				'[aria-label="Focus a signal"]'
+			) as HTMLSelectElement;
+			act(() => {
+				focus.value = "count-a";
+				focus.dispatchEvent(new Event("change", { bubbles: true }));
+			});
+
+			expect(scratch.querySelectorAll(".timeline-batch")).to.have.length(1);
+			expect(scratch.textContent).to.contain("1 of 2 cascades");
+			expect(
+				scratch.querySelector(".timeline-event")?.getAttribute("data-signal-id")
+			).to.equal("count-a");
+		});
+
+		it("filters cascades by signal name or runtime ID", () => {
+			mockAdapter._emit("signalUpdate", [
+				{
+					type: "effect" as const,
+					signalType: "effect" as const,
+					signalName: "saveToStorage",
+					signalId: "effect-save-1",
+					receivedAt: 0,
+					depth: 0,
+				},
+			]);
+			render(<Timeline />, scratch);
+
+			const search = scratch.querySelector(
+				'[aria-label="Find cascades by signal name or ID"]'
+			) as HTMLInputElement;
+			act(() => {
+				search.value = "effect-save-1";
+				search.dispatchEvent(new Event("input", { bubbles: true }));
+			});
+
+			expect(scratch.querySelectorAll(".timeline-batch")).to.have.length(1);
+			expect(scratch.querySelector(".timeline-event.is-match")).to.not.be.null;
+		});
+
+		it("bounds retained cascade history so memory does not grow unbounded", () => {
+			const makeUpdate = (i: number) => ({
+				type: "update" as const,
+				signalType: "signal" as const,
+				signalName: `sig-${i}`,
+				signalId: `sig-${i}`,
+				prevValue: i - 1,
+				newValue: i,
+				receivedAt: 0,
+				depth: 0,
+			});
+			const overflow = 10;
+			for (let i = 0; i < MAX_TIMELINE_BATCHES + overflow; i++) {
+				mockAdapter._emit("signalUpdate", [makeUpdate(i)]);
+			}
+			const { timelineBatches } = getContext().updatesStore;
+			expect(timelineBatches.value).to.have.length(MAX_TIMELINE_BATCHES);
+			// Oldest cascades are dropped, newest retained.
+			expect(timelineBatches.value[0].updates[0].signalName).to.equal(
+				`sig-${overflow}`
+			);
+
+			render(<Timeline />, scratch);
+			// Rendering is bounded independently of the memory cap.
+			expect(scratch.querySelectorAll(".timeline-batch")).to.have.length(
+				MAX_VISIBLE_BATCHES
+			);
+			expect(scratch.textContent).to.contain("latest 100 shown");
+		});
+
+		it("clears timeline cascades alongside the Updates tree", () => {
+			mockAdapter._emit("signalUpdate", [
+				{
+					type: "update" as const,
+					signalType: "signal" as const,
+					signalName: "count",
+					signalId: "count-1",
+					prevValue: 0,
+					newValue: 1,
+					receivedAt: 0,
+					depth: 0,
+				},
+			]);
+			const { updatesStore } = getContext();
+			expect(updatesStore.timelineBatches.value).to.have.length(1);
+
+			updatesStore.clearUpdates();
+			expect(updatesStore.timelineBatches.value).to.have.length(0);
+			expect(updatesStore.hasUpdates.value).to.be.false;
+		});
+	});
+
 	describe("mount function", () => {
 		it("should mount DevTools panel into container", async () => {
 			const container = document.createElement("div");
@@ -625,6 +869,26 @@ describe("@preact/signals-devtools-ui", () => {
 
 			unmount();
 			container.remove();
+		});
+
+		it("should apply the theme when mounted inside a shadow root", async () => {
+			destroyDevTools();
+			localStorage.setItem("signals-devtools-theme", "dark");
+			const host = document.createElement("div");
+			document.body.appendChild(host);
+			const container = document.createElement("div");
+			host.attachShadow({ mode: "open" }).appendChild(container);
+
+			try {
+				const unmount = await mount({ adapter: mockAdapter, container });
+				const panel =
+					container.querySelector<HTMLElement>(".signals-devtools")!;
+				expect(panel.dataset.theme).to.equal("dark");
+				unmount();
+			} finally {
+				localStorage.removeItem("signals-devtools-theme");
+				host.remove();
+			}
 		});
 
 		it("should call adapter.connect on mount", async () => {
@@ -899,6 +1163,514 @@ describe("@preact/signals-devtools-ui", () => {
 		});
 	});
 
+	describe("PerformanceInsights", () => {
+		it("keeps same-named runtime instances separate and uses explicit recomputation metadata", () => {
+			const observations: PerformanceObservation[] = [
+				{
+					type: "update",
+					signalType: "computed",
+					signalName: "total",
+					signalId: "computed-total-a",
+					prevValue: { total: 1 },
+					newValue: { total: 1 },
+					receivedAt: 1,
+					recomputed: true,
+					outputChanged: false,
+				},
+				{
+					type: "update",
+					signalType: "computed",
+					signalName: "total",
+					signalId: "computed-total-b",
+					prevValue: { total: 1 },
+					newValue: { total: 1 },
+					receivedAt: 2,
+					recomputed: true,
+					outputChanged: true,
+				},
+			];
+
+			const insights = derivePerformanceInsights(observations);
+			// Two instances with one observation each cannot be disproportionate to
+			// the median baseline (median 1, threshold 2), so neither is a hotspot.
+			expect(insights.hotspots).to.have.length(0);
+			expect(insights.hotspotPopulation).to.equal(2);
+			expect(insights.redundantWork).to.have.length(1);
+			expect(insights.redundantWork[0].signalId).to.equal("computed-total-a");
+			expect(insights.redundantWork[0].noOutputChangeCount).to.equal(1);
+		});
+
+		it("bounds observations and clears performance insights with updates", () => {
+			initDevTools(mockAdapter);
+			const context = getContext();
+			const updates = Array.from({ length: 1001 }, (_, index) => ({
+				type: "update" as const,
+				signalType: "signal" as const,
+				signalName: `signal-${index}`,
+				signalId: `signal-${index}`,
+				receivedAt: index,
+			}));
+
+			mockAdapter._emit("signalUpdate", updates);
+
+			expect(context.updatesStore.performanceObservations.value).to.have.length(
+				1000
+			);
+			expect(context.performanceStore.insights.value.observationCount).to.equal(
+				1000
+			);
+
+			context.updatesStore.clearUpdates();
+			expect(context.performanceStore.insights.value.observationCount).to.equal(
+				0
+			);
+		});
+
+		it("does not collect performance observations when paused", () => {
+			initDevTools(mockAdapter);
+			const context = getContext();
+
+			context.updatesStore.isPaused.value = true;
+
+			mockAdapter._emit("signalUpdate", [
+				{
+					type: "update",
+					signalType: "computed",
+					signalName: "parity",
+					signalId: "computed-parity",
+					prevValue: 0,
+					newValue: 0,
+					receivedAt: Date.now(),
+					recomputed: true,
+					outputChanged: false,
+				},
+			]);
+
+			expect(context.updatesStore.performanceObservations.value).to.have.length(
+				0
+			);
+			expect(context.performanceStore.insights.value.observationCount).to.equal(
+				0
+			);
+		});
+
+		it("excludes no-output-change recomputations from the visible Updates view", () => {
+			initDevTools(mockAdapter);
+			const context = getContext();
+
+			mockAdapter._emit("signalUpdate", [
+				{
+					type: "update",
+					signalType: "computed",
+					signalName: "parity",
+					signalId: "computed-parity",
+					prevValue: 0,
+					newValue: 0,
+					receivedAt: Date.now(),
+					recomputed: true,
+					outputChanged: false,
+				},
+			]);
+
+			// The performance observation is still collected...
+			expect(context.updatesStore.performanceObservations.value).to.have.length(
+				1
+			);
+			// ...but the visible Updates list stays empty.
+			expect(context.updatesStore.hasUpdates.value).to.be.false;
+		});
+
+		it("renders metric definitions and no-output-change recomputations", () => {
+			initDevTools(mockAdapter);
+			mockAdapter._emit("signalUpdate", [
+				{
+					type: "update",
+					signalType: "computed",
+					signalName: "parity",
+					signalId: "computed-parity",
+					prevValue: 0,
+					newValue: 0,
+					receivedAt: Date.now(),
+					recomputed: true,
+					outputChanged: false,
+				},
+			]);
+
+			render(<PerformanceInsights />, scratch);
+
+			expect(scratch.textContent).to.contain(
+				"not by display name. This measures activity, not elapsed time."
+			);
+			expect(scratch.textContent).to.contain(
+				"does not compare serialized values"
+			);
+			expect(scratch.textContent).to.contain("parity");
+		});
+
+		it("exports the derived performance insights as JSON", async () => {
+			initDevTools(mockAdapter);
+			mockAdapter._emit("signalUpdate", [
+				...Array.from({ length: 4 }, (_, index) => ({
+					type: "update" as const,
+					signalType: "computed" as const,
+					signalName: "hot",
+					signalId: "signal-hot",
+					prevValue: index,
+					newValue: index,
+					receivedAt: index,
+					recomputed: true as const,
+					outputChanged: false,
+				})),
+				...[
+					["signal-a", "a"],
+					["signal-b", "b"],
+					["signal-c", "c"],
+				].map(([signalId, signalName], index) => ({
+					type: "update" as const,
+					signalType: "signal" as const,
+					signalId,
+					signalName,
+					receivedAt: 10 + index,
+				})),
+				{
+					type: "update",
+					signalType: "computed",
+					signalName: "parity",
+					signalId: "computed-parity",
+					prevValue: 0,
+					newValue: 0,
+					receivedAt: 20,
+					recomputed: true,
+					outputChanged: false,
+					subscribedTo: "signal-hot",
+				},
+				{
+					type: "update",
+					signalType: "signal",
+					signalName: "anonymous",
+					receivedAt: 21,
+				},
+			]);
+
+			let copiedText = "";
+			const originalExecCommand = document.execCommand;
+			document.execCommand = vi.fn(command => {
+				copiedText =
+					(
+						document.body.querySelector(
+							"textarea"
+						) as HTMLTextAreaElement | null
+					)?.value ?? "";
+				return command === "copy";
+			});
+
+			try {
+				render(<PerformanceInsights />, scratch);
+				await act(async () => {
+					(
+						scratch.querySelector(
+							".performance-export-button"
+						) as HTMLButtonElement
+					).click();
+				});
+			} finally {
+				document.execCommand = originalExecCommand;
+			}
+
+			const exported = JSON.parse(copiedText);
+			expect(Object.keys(exported).sort()).to.deep.equal([
+				"hotspotBaseline",
+				"hotspotPopulation",
+				"hotspots",
+				"observationCount",
+				"redundantWork",
+				"unidentifiedObservationCount",
+			]);
+			expect(exported.observationCount).to.equal(9);
+			expect(exported.unidentifiedObservationCount).to.equal(1);
+			expect(exported.hotspotBaseline).to.equal(1);
+			expect(exported.hotspotPopulation).to.equal(5);
+			expect(exported.hotspots).to.have.length(1);
+			expect(exported.hotspots[0].signalId).to.equal("signal-hot");
+			expect(exported.hotspots[0]).to.not.have.property("recentOccurrences");
+			expect(exported.redundantWork).to.have.length(2);
+			const parity = exported.redundantWork.find(
+				(summary: { signalId: string }) =>
+					summary.signalId === "computed-parity"
+			)!;
+			expect(parity.recentOccurrences[0].subscribedTo).to.equal("signal-hot");
+			expect(copiedText).to.not.contain("prevValue");
+			expect(copiedText).to.not.contain("newValue");
+			expect(scratch.textContent).to.contain("Copied to clipboard!");
+		});
+
+		it("filters hotspots against the median baseline with >=2x and >=4x tiers", () => {
+			// Three quiet instances (1 update each) establish a median of 1.
+			// One instance with 2 updates is exactly 2x (elevated), one with 4
+			// updates is 4x (severe), and one with 1 update is below threshold.
+			const observations: PerformanceObservation[] = [
+				...["a", "b", "c"].map((id, i) => ({
+					type: "update" as const,
+					signalType: "signal" as const,
+					signalName: id,
+					signalId: `signal-${id}`,
+					receivedAt: i,
+				})),
+				...Array.from({ length: 2 }, (_, i) => ({
+					type: "update" as const,
+					signalType: "signal" as const,
+					signalName: "elevated",
+					signalId: "signal-elevated",
+					receivedAt: 10 + i,
+				})),
+				...Array.from({ length: 4 }, (_, i) => ({
+					type: "update" as const,
+					signalType: "signal" as const,
+					signalName: "severe",
+					signalId: "signal-severe",
+					receivedAt: 20 + i,
+				})),
+			];
+
+			const insights = derivePerformanceInsights(observations);
+			expect(insights.hotspotBaseline).to.equal(1);
+			expect(insights.hotspotPopulation).to.equal(5);
+			expect(insights.hotspots).to.have.length(2);
+			const elevated = insights.hotspots.find(
+				h => h.signalId === "signal-elevated"
+			)!;
+			const severe = insights.hotspots.find(
+				h => h.signalId === "signal-severe"
+			)!;
+			expect(elevated.hotspotTier).to.equal("elevated");
+			expect(severe.hotspotTier).to.equal("severe");
+			// Severe (4 updates) ranks above elevated (2 updates).
+			expect(insights.hotspots[0].signalId).to.equal("signal-severe");
+		});
+
+		it("reports no hotspots when no instance reaches 2x the median", () => {
+			const observations: PerformanceObservation[] = Array.from(
+				{ length: 3 },
+				(_, i) => ({
+					type: "update" as const,
+					signalType: "signal" as const,
+					signalName: "even",
+					signalId: `signal-${i}`,
+					receivedAt: i,
+				})
+			);
+
+			const insights = derivePerformanceInsights(observations);
+			expect(insights.hotspotPopulation).to.equal(3);
+			expect(insights.hotspotBaseline).to.equal(1);
+			expect(insights.hotspots).to.have.length(0);
+		});
+
+		it("does not compute a baseline for a single identified instance", () => {
+			const observations: PerformanceObservation[] = [
+				{
+					type: "update",
+					signalType: "signal",
+					signalName: "lonely",
+					signalId: "signal-lonely",
+					receivedAt: 1,
+				},
+			];
+
+			const insights = derivePerformanceInsights(observations);
+			expect(insights.hotspotPopulation).to.equal(1);
+			expect(insights.hotspotBaseline).to.equal(0);
+			expect(insights.hotspots).to.have.length(0);
+		});
+
+		it("renders the baseline explanation and honest empty-hotspots message", () => {
+			initDevTools(mockAdapter);
+			mockAdapter._emit("signalUpdate", [
+				{
+					type: "update",
+					signalType: "signal",
+					signalName: "solo",
+					signalId: "signal-solo",
+					receivedAt: Date.now(),
+				},
+			]);
+
+			render(<PerformanceInsights />, scratch);
+
+			expect(scratch.textContent).to.contain(
+				"disproportionate to the median per-instance activity"
+			);
+			expect(scratch.textContent).to.contain("≥2×");
+			expect(scratch.textContent).to.contain("≥4×");
+			expect(scratch.textContent).to.contain(
+				"Not enough identified instances to compute a defensible median baseline"
+			);
+		});
+
+		it("retains verbatim trigger and dependency metadata in recent occurrences", () => {
+			const observations: PerformanceObservation[] = [
+				{
+					type: "update",
+					signalType: "computed",
+					signalName: "parity",
+					signalId: "computed-parity",
+					prevValue: 0,
+					newValue: 0,
+					receivedAt: 100,
+					timestamp: 9001,
+					recomputed: true,
+					outputChanged: false,
+					subscribedTo: "signal-count",
+					allDependencies: [
+						{
+							id: "signal-count",
+							name: "count",
+							type: "signal" as const,
+						},
+					],
+				},
+			];
+
+			const insights = derivePerformanceInsights(observations);
+			expect(insights.redundantWork).to.have.length(1);
+			const entry = insights.redundantWork[0];
+			expect(entry.recentOccurrences).to.have.length(1);
+			const occurrence = entry.recentOccurrences![0];
+			expect(occurrence.signalId).to.equal("computed-parity");
+			expect(occurrence.subscribedTo).to.equal("signal-count");
+			expect(occurrence.timestamp).to.equal(9001);
+			expect(occurrence.receivedAt).to.equal(100);
+			expect(occurrence.allDependencies).to.have.length(1);
+			expect(occurrence.allDependencies![0]).to.deep.equal({
+				id: "signal-count",
+				name: "count",
+				type: "signal",
+			});
+		});
+
+		it("does not infer no-output-change from serialized value equality", () => {
+			// Both observations have identical prev/new values, but only the
+			// runtime's `outputChanged` flag determines the count — serialized
+			// equality is never consulted.
+			const observations: PerformanceObservation[] = [
+				{
+					type: "update",
+					signalType: "computed",
+					signalName: "same",
+					signalId: "computed-same-false",
+					prevValue: { v: 1 },
+					newValue: { v: 1 },
+					receivedAt: 1,
+					recomputed: true,
+					outputChanged: false,
+				},
+				{
+					type: "update",
+					signalType: "computed",
+					signalName: "same",
+					signalId: "computed-same-true",
+					prevValue: { v: 1 },
+					newValue: { v: 1 },
+					receivedAt: 2,
+					recomputed: true,
+					outputChanged: true,
+				},
+			];
+
+			const insights = derivePerformanceInsights(observations);
+			const flagged = insights.redundantWork.find(
+				e => e.signalId === "computed-same-false"
+			)!;
+			const notFlagged = insights.redundantWork.find(
+				e => e.signalId === "computed-same-true"
+			);
+			expect(flagged.noOutputChangeCount).to.equal(1);
+			expect(notFlagged).to.be.undefined;
+		});
+
+		it("bounds recent occurrences to the most recent window", () => {
+			const observations: PerformanceObservation[] = Array.from(
+				{ length: MAX_RECENT_OCCURRENCES + 5 },
+				(_, i) => ({
+					type: "update" as const,
+					signalType: "computed" as const,
+					signalName: "parity",
+					signalId: "computed-parity",
+					prevValue: 0,
+					newValue: 0,
+					receivedAt: i,
+					timestamp: i,
+					recomputed: true as const,
+					outputChanged: false,
+				})
+			);
+
+			const insights = derivePerformanceInsights(observations);
+			const entry = insights.redundantWork[0];
+			expect(entry.noOutputChangeCount).to.equal(MAX_RECENT_OCCURRENCES + 5);
+			expect(entry.recentOccurrences).to.have.length(MAX_RECENT_OCCURRENCES);
+			// Most recent first.
+			expect(entry.recentOccurrences![0].receivedAt).to.equal(
+				MAX_RECENT_OCCURRENCES + 4
+			);
+		});
+
+		it("expands a redundant-work row to show trigger source and dependencies", () => {
+			initDevTools(mockAdapter);
+			mockAdapter._emit("signalUpdate", [
+				{
+					type: "update",
+					signalType: "computed",
+					signalName: "parity",
+					signalId: "computed-parity",
+					prevValue: 0,
+					newValue: 0,
+					receivedAt: Date.now(),
+					timestamp: 12345,
+					recomputed: true,
+					outputChanged: false,
+					subscribedTo: "signal-count",
+					allDependencies: [
+						{
+							id: "signal-count",
+							name: "count",
+							type: "signal" as const,
+						},
+					],
+				},
+			]);
+
+			render(<PerformanceInsights />, scratch);
+
+			const inspectButton = scratch.querySelector<HTMLButtonElement>(
+				".performance-expand-toggle"
+			);
+			expect(inspectButton).to.not.be.null;
+			expect(inspectButton!.getAttribute("aria-expanded")).to.equal("false");
+			expect(inspectButton!.textContent).to.equal("▶");
+
+			// Before expanding, occurrence details are not rendered.
+			expect(scratch.querySelector(".performance-occurrence-detail")).to.be
+				.null;
+
+			act(() => {
+				inspectButton!.click();
+			});
+			expect(inspectButton!.getAttribute("aria-expanded")).to.equal("true");
+			expect(inspectButton!.textContent).to.equal("▼");
+
+			const detail = scratch.querySelector(".performance-occurrence-detail");
+			expect(detail).to.not.be.null;
+			const trigger = detail!.querySelector(".performance-trigger-source");
+			expect(trigger).to.not.be.null;
+			expect(trigger!.textContent).to.contain("signal");
+			expect(trigger!.textContent).to.contain("count");
+			expect(trigger!.textContent).to.contain("signal-count");
+			expect(detail!.textContent).to.contain("Triggered by");
+			expect(detail!.textContent).to.contain("Current dependencies");
+		});
+	});
+
 	describe("SettingsStore", () => {
 		it("should have default settings", () => {
 			initDevTools(mockAdapter);
@@ -961,6 +1733,76 @@ describe("@preact/signals-devtools-ui", () => {
 		});
 	});
 
+	describe("GraphVisualization viewport helpers", () => {
+		it("should calculate bounds that include node radii", () => {
+			const bounds = calculateGraphBounds([
+				{
+					id: "signal-a",
+					name: "signalA",
+					type: "signal",
+					x: 100,
+					y: 100,
+					depth: 0,
+				},
+			]);
+
+			expect(bounds).to.not.be.null;
+			expect(bounds!.minX).to.be.lessThan(100);
+			expect(bounds!.minY).to.be.lessThan(100);
+			expect(bounds!.maxX).to.be.greaterThan(100);
+			expect(bounds!.maxY).to.be.greaterThan(100);
+		});
+
+		it("should fit tall graphs into short wide viewports", () => {
+			const transform = calculateFitTransform(
+				{
+					minX: 0,
+					minY: 0,
+					maxX: 600,
+					maxY: 3000,
+					width: 600,
+					height: 3000,
+				},
+				{ width: 1200, height: 400 }
+			);
+
+			expect(transform.zoom).to.be.lessThan(1);
+			expect(3000 * transform.zoom).to.be.at.most(400);
+			expect(transform.offset.x).to.be.greaterThan(0);
+		});
+
+		it("should extract the direct neighborhood around a node", () => {
+			const createNode = (id: string) => ({
+				id,
+				name: id,
+				type: "signal" as const,
+				x: 0,
+				y: 0,
+				depth: 0,
+			});
+			const neighborhood = filterGraphToNeighborhood(
+				{
+					nodes: ["upstream", "selected", "downstream", "second-hop"].map(
+						createNode
+					),
+					links: [
+						{ source: "upstream", target: "selected" },
+						{ source: "selected", target: "downstream" },
+						{ source: "downstream", target: "second-hop" },
+					],
+				},
+				"selected"
+			);
+
+			expect(neighborhood.nodes.map(node => node.id)).to.deep.equal([
+				"upstream",
+				"selected",
+				"downstream",
+			]);
+			expect(neighborhood.links).to.have.length(2);
+		});
+	});
+
 	describe("GraphVisualization - Dependency Node Creation", () => {
 		beforeEach(() => {
 			initDevTools(mockAdapter);
@@ -976,7 +1818,6 @@ describe("@preact/signals-devtools-ui", () => {
 
 		it("should create nodes from allDependencies even if dependency never updated", () => {
 			initDevTools(mockAdapter);
-			const context = getContext();
 
 			// Simulate an update where a computed depends on signals that never sent updates themselves
 			// This tests the key feature: allDependencies with rich info allows graph to show
@@ -1020,7 +1861,6 @@ describe("@preact/signals-devtools-ui", () => {
 
 		it("should create nodes with correct types from allDependencies", () => {
 			initDevTools(mockAdapter);
-			const context = getContext();
 
 			// Test with mixed dependency types (signal and computed)
 			const updateWithMixedDeps = {
@@ -1080,6 +1920,231 @@ describe("@preact/signals-devtools-ui", () => {
 			// Should have links from both dependencies to the computed
 			const links = scratch.querySelectorAll(".graph-link");
 			expect(links.length).to.equal(2);
+		});
+
+		it("should wrap a dense full graph instead of shrinking it into a line", async () => {
+			initDevTools(mockAdapter);
+
+			const denseLayerUpdates = Array.from({ length: 1000 }, (_, index) => ({
+				type: "update" as const,
+				signalType: "signal" as const,
+				signalName: `signal-${index}`,
+				signalId: `signal-${index}`,
+				prevValue: index,
+				newValue: index + 1,
+				receivedAt: Date.now(),
+			}));
+
+			mockAdapter._emit("signalUpdate", denseLayerUpdates);
+			render(<GraphVisualization />, scratch);
+			await act(async () => {
+				(
+					scratch.querySelector(
+						".graph-large-state button"
+					) as HTMLButtonElement
+				).click();
+			});
+
+			const nodes = Array.from(
+				scratch.querySelectorAll<SVGCircleElement>(".graph-node")
+			);
+			const xPositions = new Set(nodes.map(node => node.getAttribute("cx")));
+			const yPositions = new Set(nodes.map(node => node.getAttribute("cy")));
+			const zoomPercent = parseInt(
+				scratch.querySelector(".graph-zoom-indicator")!.textContent!,
+				10
+			);
+
+			expect(nodes).to.have.length(1000);
+			expect(xPositions.size).to.be.greaterThan(10);
+			expect(yPositions.size).to.be.lessThan(50);
+			expect(zoomPercent).to.be.at.least(5);
+		});
+
+		it("should ask users to choose a node before rendering a large graph", async () => {
+			const updates = Array.from({ length: 201 }, (_, index) => ({
+				type: "update" as const,
+				signalType: "signal" as const,
+				signalName: `signal-${index}`,
+				signalId: `signal-${index}`,
+				prevValue: index,
+				newValue: index + 1,
+				receivedAt: Date.now(),
+			}));
+
+			mockAdapter._emit("signalUpdate", updates);
+			render(<GraphVisualization />, scratch);
+
+			expect(scratch.querySelector(".graph-large-state")).to.not.be.null;
+			expect(scratch.querySelectorAll(".graph-node")).to.have.length(0);
+
+			await act(async () => {
+				(
+					scratch.querySelector(
+						".graph-large-state button"
+					) as HTMLButtonElement
+				).click();
+			});
+
+			expect(scratch.querySelectorAll(".graph-node")).to.have.length(201);
+		});
+
+		it("should search a large graph and render the selected neighborhood", async () => {
+			const isolatedUpdates = Array.from({ length: 198 }, (_, index) => ({
+				type: "update" as const,
+				signalType: "signal" as const,
+				signalName: `isolated-${index}`,
+				signalId: `isolated-${index}`,
+				prevValue: index,
+				newValue: index + 1,
+				receivedAt: Date.now(),
+			}));
+			mockAdapter._emit("signalUpdate", [
+				...isolatedUpdates,
+				{
+					type: "update",
+					signalType: "computed",
+					signalName: "selected-total",
+					signalId: "selected-total",
+					prevValue: 0,
+					newValue: 1,
+					receivedAt: Date.now(),
+					allDependencies: [
+						{ id: "upstream", name: "upstream", type: "signal" },
+					],
+				},
+				{
+					type: "update",
+					signalType: "computed",
+					signalName: "downstream",
+					signalId: "downstream",
+					prevValue: 0,
+					newValue: 1,
+					receivedAt: Date.now(),
+					allDependencies: [
+						{ id: "selected-total", name: "selected-total", type: "computed" },
+					],
+				},
+			]);
+			render(<GraphVisualization />, scratch);
+
+			const searchInput = scratch.querySelector(
+				".graph-search-input"
+			) as HTMLInputElement;
+			await act(async () => {
+				searchInput.value = "selected-total";
+				searchInput.dispatchEvent(new InputEvent("input", { bubbles: true }));
+			});
+			await act(async () => {
+				(
+					scratch.querySelector(".graph-search-result") as HTMLButtonElement
+				).click();
+			});
+
+			const names = Array.from(scratch.querySelectorAll(".graph-text")).map(
+				node => node.textContent
+			);
+			expect(names).to.have.members([
+				"upstream",
+				"selected-total",
+				"downstream",
+			]);
+			expect(
+				scratch.querySelector(".graph-focus-summary")!.textContent
+			).to.contain("Showing 3 of 201 nodes");
+		});
+
+		it("should keep a wrapped dependency layer before its dependent layer", () => {
+			initDevTools(mockAdapter);
+
+			const dependencies = Array.from({ length: 80 }, (_, index) => ({
+				id: `signal-${index}`,
+				name: `signal-${index}`,
+				type: "signal" as const,
+			}));
+			mockAdapter._emit("signalUpdate", [
+				{
+					type: "update",
+					signalType: "computed",
+					signalName: "total",
+					signalId: "computed-total",
+					prevValue: 0,
+					newValue: 1,
+					receivedAt: Date.now(),
+					allDependencies: dependencies,
+				},
+			]);
+			render(<GraphVisualization />, scratch);
+
+			const signals = Array.from(
+				scratch.querySelectorAll<SVGCircleElement>(".graph-node.signal")
+			);
+			const computed = scratch.querySelector<SVGCircleElement>(
+				".graph-node.computed"
+			)!;
+			const signalXPositions = signals.map(node =>
+				Number(node.getAttribute("cx"))
+			);
+
+			expect(new Set(signalXPositions).size).to.be.greaterThan(1);
+			expect(Math.max(...signalXPositions)).to.be.lessThan(
+				Number(computed.getAttribute("cx"))
+			);
+		});
+
+		it("should export only graph nodes and links as JSON", async () => {
+			initDevTools(mockAdapter);
+
+			const updateWithDeps = {
+				type: "update" as const,
+				signalType: "computed" as const,
+				signalName: "total",
+				signalId: "computed-total-1",
+				prevValue: 0,
+				newValue: 100,
+				receivedAt: Date.now(),
+				depth: 1,
+				allDependencies: [
+					{ id: "signal-x-1", name: "x", type: "signal" as const },
+				] as DependencyInfo[],
+			};
+			mockAdapter._emit("signalUpdate", [updateWithDeps]);
+
+			let copiedText = "";
+			const originalExecCommand = document.execCommand;
+			document.execCommand = vi.fn(command => {
+				copiedText =
+					(
+						document.body.querySelector(
+							"textarea"
+						) as HTMLTextAreaElement | null
+					)?.value ?? "";
+				return command === "copy";
+			});
+
+			try {
+				render(<GraphVisualization />, scratch);
+
+				await act(async () => {
+					(
+						scratch.querySelector(".graph-export-button") as HTMLButtonElement
+					).click();
+				});
+				const jsonExportButton = Array.from(
+					scratch.querySelectorAll(".graph-export-menu-item")
+				).find(button => button.textContent === "JSON") as HTMLButtonElement;
+				await act(async () => {
+					jsonExportButton.click();
+				});
+			} finally {
+				document.execCommand = originalExecCommand;
+			}
+
+			expect(copiedText).to.not.equal("");
+			const exported = JSON.parse(copiedText);
+			expect(Object.keys(exported).sort()).to.deep.equal(["links", "nodes"]);
+			expect(exported.nodes).to.have.length(2);
+			expect(exported.links).to.have.length(1);
 		});
 
 		it("should not duplicate nodes when dependency appears in multiple updates", () => {

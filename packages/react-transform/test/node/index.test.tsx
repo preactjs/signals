@@ -1,6 +1,7 @@
-import { transform, traverse } from "@babel/core";
+import { transformSync, traverse } from "@babel/core";
 import type { Visitor } from "@babel/core";
 import type { Scope } from "@babel/traverse";
+import debug from "debug";
 import prettier from "prettier";
 import signalsTransform, { PluginOptions } from "../../src/index";
 import {
@@ -19,7 +20,7 @@ import {
 	objMethodComp,
 	variableHooks,
 } from "./helpers";
-import { it, describe, expect } from "vitest";
+import { it, describe, expect, vi, afterAll } from "vitest";
 
 // Guidance for Debugging Generated Tests
 // ===============================
@@ -46,9 +47,10 @@ function transformCode(
 		signalsPluginConfig.push(options);
 	}
 
-	const result = transform(code, {
+	const result = transformSync(code, {
 		filename,
-		plugins: [signalsPluginConfig, "@babel/plugin-syntax-jsx"],
+		plugins: [signalsPluginConfig],
+		parserOpts: { plugins: ["jsx"] },
 		sourceType: cjs ? "script" : undefined,
 	});
 
@@ -895,9 +897,10 @@ describe("React Signals Babel Transform", () => {
 
 		function getRootScope(code: string) {
 			const signalsPluginConfig: any[] = [signalsTransform];
-			const result = transform(code, {
+			const result = transformSync(code, {
 				ast: true,
-				plugins: [signalsPluginConfig, "@babel/plugin-syntax-jsx"],
+				plugins: [signalsPluginConfig],
+				parserOpts: { plugins: ["jsx"] },
 			});
 			if (!result) {
 				throw new Error("Could not transform code");
@@ -931,14 +934,16 @@ describe("React Signals Babel Transform", () => {
 	});
 
 	describe("signal naming", () => {
-		const DEBUG_OPTIONS = { mode: "auto", experimental: { debug: true } };
+		const DEBUG_OPTIONS: PluginOptions = {
+			mode: "auto",
+			experimental: { debug: true },
+		};
 
 		const runDebugTest = async (
 			inputCode: string,
 			expectedOutput: string,
 			fileName: string
 		) => {
-			// @ts-expect-error
 			await runTest(inputCode, expectedOutput, DEBUG_OPTIONS, fileName);
 		};
 
@@ -1007,6 +1012,7 @@ describe("React Signals Babel Transform", () => {
 				function MyComponent() {
 					const count = signal(0, { name: "myCounter" });
 					const data = useSignal(null, { name: "userData", watched: () => {} });
+					const total = computed(() => 1, { ["name"]: "total" });
 					return <div>{count.value}</div>;
 				}
 			`;
@@ -1022,6 +1028,9 @@ describe("React Signals Babel Transform", () => {
 						const data = useSignal(null, {
 							name: "userData",
 							watched: () => {},
+						});
+						const total = computed(() => 1, {
+							["name"]: "total",
 						});
 						return <div>{count.value}</div>;
 					} finally {
@@ -1057,6 +1066,69 @@ describe("React Signals Babel Transform", () => {
 			`;
 
 			await runDebugTest(inputCode, expectedOutput, "Component.js");
+		});
+
+		it("derives names from surrounding syntax", () => {
+			const inputCode = [
+				"class Store {",
+				"  count = signal(0);",
+				"  #selected = signal(false);",
+				"  constructor() {",
+				'    this.status = signal("idle");',
+				'    this["message"] = computed(() => "");',
+				"  }",
+				"  load() {",
+				"    return computed(() => this.status.value);",
+				"  }",
+				"}",
+				"const model = {",
+				"  enabled: signal(true),",
+				'  "label": computed(() => "label"),',
+				'  0: signal("zero"),',
+				"};",
+				"function createVisible() {",
+				"  return signal(true);",
+				"}",
+				"consume(signal(false));",
+				"const createSelected = () => signal(true);",
+				"const rows = values.map(() => signal(0));",
+				'const key = "dynamic";',
+				"const dynamic = {[key]: computed(() => key)};",
+				"const options = getOptions();",
+				"const preserved = signal(0, options);",
+				"const spread = signal(0, {...options});",
+				"[first] = [signal(0)];",
+				"effect(() => {});",
+				"useSignalEffect(() => {});",
+				'effect(() => {}, {name: "manual"});',
+			].join("\n");
+
+			const output = transformCode(inputCode, DEBUG_OPTIONS, "Models.js");
+
+			for (const expectedName of [
+				"count (Models.js:2)",
+				"#selected (Models.js:3)",
+				"status (Models.js:5)",
+				"message (Models.js:6)",
+				"load (Models.js:9)",
+				"enabled (Models.js:13)",
+				"label (Models.js:14)",
+				"0 (Models.js:15)",
+				"createVisible (Models.js:18)",
+				"Models.js:20",
+				"createSelected (Models.js:21)",
+				"Models.js:22",
+				"Models.js:24",
+				"Models.js:28",
+				"Models.js:29",
+				"Models.js:30",
+			]) {
+				expect(output).toContain(`name: "${expectedName}"`);
+			}
+			expect(output).toContain("const preserved = signal(0, options);");
+			expect(output).not.toContain("preserved (Models.js:26)");
+			expect(output).not.toContain("spread (Models.js:27)");
+			expect(output).toContain('name: "manual"');
 		});
 	});
 
@@ -1351,5 +1423,38 @@ describe("React Signals Babel Transform", () => {
 				detectTransformedJSX: true,
 			});
 		});
+	});
+});
+
+describe("debug logging", () => {
+	vi.hoisted(() => {
+		(globalThis as any).process.env.DEBUG =
+			"signals:react-transform:transformed";
+	});
+
+	const logged: string[] = [];
+	const originalLog = debug.log;
+	debug.log = (...args: unknown[]) => {
+		logged.push(String(args[0]));
+	};
+
+	afterAll(() => {
+		debug.log = originalLog;
+		debug.disable();
+		delete (globalThis as any).process.env.DEBUG;
+	});
+
+	it("logs transformed components with their file location", () => {
+		logged.length = 0;
+
+		const output = transformCode(
+			"function Component() { return <div>{s.value}</div>; }",
+			{ mode: "auto" },
+			"Component.js"
+		);
+
+		expect(output).toContain("useSignals");
+		expect(logged).toHaveLength(1);
+		expect(logged[0]).toContain("Component (Component.js:1)");
 	});
 });

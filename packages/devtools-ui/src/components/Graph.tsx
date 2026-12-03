@@ -1,19 +1,143 @@
 import { useRef, useEffect } from "preact/hooks";
 import { useComputed, useSignal } from "@preact/signals";
-import type { GraphData, GraphLink, GraphNode } from "../types";
+import { copyToClipboard } from "../clipboard";
 import type { SignalUpdate } from "../context";
 import { getContext } from "../context";
+import type { GraphData, GraphLink, GraphNode } from "../types";
 
-const copyToClipboard = (text: string) => {
-	const copyEl = document.createElement("textarea");
-	try {
-		copyEl.value = text;
-		document.body.append(copyEl);
-		copyEl.select();
-		document.execCommand("copy");
-	} finally {
-		copyEl.remove();
+interface GraphRenderData extends GraphData {
+	nodeLookup: Map<string, GraphNode>;
+}
+
+const DEFAULT_VIEWPORT_SIZE = { width: 800, height: 600 };
+const FIT_PADDING = 80;
+const MIN_ZOOM = 0.001;
+const MAX_ZOOM = 5;
+const MIN_NODES_PER_COLUMN = 12;
+const TARGET_GRAPH_ASPECT_RATIO = 1.6;
+const NODE_COLUMN_SPACING = 160;
+const NODE_ROW_SPACING = 120;
+const LAYER_SPACING = 250;
+const GRAPH_PADDING = 100;
+export const LARGE_GRAPH_THRESHOLD = 200;
+const MAX_SEARCH_RESULTS = 20;
+
+interface Point {
+	x: number;
+	y: number;
+}
+
+interface ViewportSize {
+	width: number;
+	height: number;
+}
+
+interface GraphBounds {
+	minX: number;
+	minY: number;
+	maxX: number;
+	maxY: number;
+	width: number;
+	height: number;
+}
+
+const getNodeRadius = (node: GraphNode) => {
+	const baseRadius = 30;
+	const charWidth = 6.5;
+	const padding = 16;
+	const textWidth = node.name.length * charWidth + padding;
+	return Math.max(baseRadius, Math.min(textWidth / 2, 70));
+};
+
+export const calculateGraphBounds = (
+	nodes: GraphNode[]
+): GraphBounds | null => {
+	if (nodes.length === 0) return null;
+
+	let minX = Infinity;
+	let minY = Infinity;
+	let maxX = -Infinity;
+	let maxY = -Infinity;
+
+	for (const node of nodes) {
+		const radius = getNodeRadius(node) + 24;
+		minX = Math.min(minX, node.x - radius);
+		minY = Math.min(minY, node.y - radius);
+		maxX = Math.max(maxX, node.x + radius);
+		maxY = Math.max(maxY, node.y + radius);
 	}
+
+	return {
+		minX,
+		minY,
+		maxX,
+		maxY,
+		width: Math.max(1, maxX - minX),
+		height: Math.max(1, maxY - minY),
+	};
+};
+
+export const calculateFitTransform = (
+	bounds: GraphBounds | null,
+	viewport: ViewportSize,
+	padding = FIT_PADDING
+) => {
+	if (!bounds) return { offset: { x: 0, y: 0 }, zoom: 1 };
+
+	const viewportWidth = Math.max(1, viewport.width);
+	const viewportHeight = Math.max(1, viewport.height);
+	const availableWidth = Math.max(1, viewportWidth - padding * 2);
+	const availableHeight = Math.max(1, viewportHeight - padding * 2);
+	const nextZoom = Math.min(
+		MAX_ZOOM,
+		Math.max(
+			MIN_ZOOM,
+			Math.min(availableWidth / bounds.width, availableHeight / bounds.height)
+		)
+	);
+
+	return {
+		offset: {
+			x: (viewportWidth - bounds.width * nextZoom) / 2 - bounds.minX * nextZoom,
+			y:
+				(viewportHeight - bounds.height * nextZoom) / 2 -
+				bounds.minY * nextZoom,
+		},
+		zoom: nextZoom,
+	};
+};
+
+export const filterGraphToNeighborhood = (
+	graph: GraphData,
+	focalNodeId: string,
+	hops = 1
+): GraphData => {
+	const visibleNodeIds = new Set([focalNodeId]);
+	let frontier = new Set([focalNodeId]);
+
+	for (let hop = 0; hop < hops && frontier.size > 0; hop++) {
+		const nextFrontier = new Set<string>();
+
+		for (const link of graph.links) {
+			if (frontier.has(link.source) && !visibleNodeIds.has(link.target)) {
+				visibleNodeIds.add(link.target);
+				nextFrontier.add(link.target);
+			}
+			if (frontier.has(link.target) && !visibleNodeIds.has(link.source)) {
+				visibleNodeIds.add(link.source);
+				nextFrontier.add(link.source);
+			}
+		}
+
+		frontier = nextFrontier;
+	}
+
+	return {
+		nodes: graph.nodes.filter(node => visibleNodeIds.has(node.id)),
+		links: graph.links.filter(
+			link => visibleNodeIds.has(link.source) && visibleNodeIds.has(link.target)
+		),
+	};
 };
 
 export function GraphVisualization() {
@@ -29,9 +153,16 @@ export function GraphVisualization() {
 	const isPanning = useSignal(false);
 	const startPan = useSignal({ x: 0, y: 0 });
 	const showExportMenu = useSignal(false);
+	const selectedNodeId = useSignal<string>();
+	const showLargeFullGraph = useSignal(false);
+	const searchTerm = useSignal("");
 	const toastText = useSignal<string>();
 	const hoveredNode = useSignal<GraphNode | null>(null);
 	const tooltipPos = useSignal({ x: 0, y: 0 });
+	const viewportSize = useSignal<ViewportSize>(DEFAULT_VIEWPORT_SIZE);
+	const hasUserAdjustedView = useSignal(false);
+	const pendingPanOffset = useRef<Point | null>(null);
+	const panAnimationFrame = useRef<number | null>(null);
 
 	useEffect(() => {
 		const handleClickOutside = (e: MouseEvent) => {
@@ -47,6 +178,51 @@ export function GraphVisualization() {
 		document.addEventListener("mousedown", handleClickOutside);
 		return () => {
 			document.removeEventListener("mousedown", handleClickOutside);
+		};
+	}, []);
+
+	useEffect(() => {
+		const container = containerRef.current;
+		if (!container) return;
+
+		const updateViewportSize = () => {
+			const rect = container.getBoundingClientRect();
+			const width = Math.max(
+				1,
+				rect.width || container.clientWidth || DEFAULT_VIEWPORT_SIZE.width
+			);
+			const height = Math.max(
+				1,
+				rect.height || container.clientHeight || DEFAULT_VIEWPORT_SIZE.height
+			);
+			const current = viewportSize.value;
+
+			if (current.width !== width || current.height !== height) {
+				viewportSize.value = { width, height };
+			}
+		};
+
+		updateViewportSize();
+
+		let resizeObserver: ResizeObserver | undefined;
+		if (typeof ResizeObserver !== "undefined") {
+			resizeObserver = new ResizeObserver(updateViewportSize);
+			resizeObserver.observe(container);
+		}
+
+		window.addEventListener("resize", updateViewportSize);
+
+		return () => {
+			resizeObserver?.disconnect();
+			window.removeEventListener("resize", updateViewportSize);
+		};
+	}, []);
+
+	useEffect(() => {
+		return () => {
+			if (panAnimationFrame.current !== null) {
+				cancelAnimationFrame(panAnimationFrame.current);
+			}
 		};
 	}, []);
 
@@ -194,12 +370,18 @@ export function GraphVisualization() {
 		}
 	};
 
-	const graphData = useComputed<GraphData>(() => {
+	const topologyData = useComputed<GraphData>(() => {
 		const rawUpdates = updates.value;
 		const disposed = disposedSignalIds.value;
 		const showDisposed = settingsStore.showDisposedSignals.value;
 
-		if (!rawUpdates || rawUpdates.length === 0) return { nodes: [], links: [] };
+		if (!rawUpdates || rawUpdates.length === 0) {
+			return {
+				nodes: [],
+				links: [],
+				nodeLookup: new Map(),
+			};
+		}
 
 		const nodes = new Map<string, GraphNode>();
 		const links = new Map<string, GraphLink>();
@@ -265,7 +447,53 @@ export function GraphVisualization() {
 			}
 		}
 
-		const allLinks = Array.from(links.values());
+		return {
+			nodes: Array.from(nodes.values()),
+			links: Array.from(links.values()),
+		};
+	});
+
+	const selectedNode = useComputed(() =>
+		topologyData.value.nodes.find(node => node.id === selectedNodeId.value)
+	);
+	const isLargeGraphHidden = useComputed(
+		() =>
+			topologyData.value.nodes.length > LARGE_GRAPH_THRESHOLD &&
+			!selectedNode.value &&
+			!showLargeFullGraph.value
+	);
+	const searchResults = useComputed(() => {
+		const query = searchTerm.value.trim().toLowerCase();
+		if (!query) return [];
+
+		return topologyData.value.nodes
+			.filter(node => node.name.toLowerCase().includes(query))
+			.sort((a, b) => {
+				const aStartsWithQuery = a.name.toLowerCase().startsWith(query);
+				const bStartsWithQuery = b.name.toLowerCase().startsWith(query);
+				if (aStartsWithQuery !== bStartsWithQuery) {
+					return aStartsWithQuery ? -1 : 1;
+				}
+				return a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
+			})
+			.slice(0, MAX_SEARCH_RESULTS);
+	});
+	const visibleTopologyData = useComputed<GraphData>(() => {
+		if (selectedNode.value) {
+			return filterGraphToNeighborhood(
+				topologyData.value,
+				selectedNode.value.id
+			);
+		}
+		if (isLargeGraphHidden.value) return { nodes: [], links: [] };
+		return topologyData.value;
+	});
+
+	const graphData = useComputed<GraphRenderData>(() => {
+		const nodes = new Map(
+			visibleTopologyData.value.nodes.map(node => [node.id, { ...node }])
+		);
+		const allLinks = visibleTopologyData.value.links;
 
 		// Compute proper layers using topological sort
 		const nodeLayers = computeNodeLayers(nodes, allLinks);
@@ -287,43 +515,162 @@ export function GraphVisualization() {
 		// Minimize edge crossings
 		minimizeCrossings(nodesByLayer, allLinks);
 
-		// Layout nodes with proper spacing
-		const nodeSpacing = 120;
-		const layerSpacing = 250;
-		const startX = 100;
-		const startY = 80;
+		// Dense layers used to form a single, extremely tall column. Fitting a large
+		// application graph then reduced every node to an indistinguishable vertical
+		// line. Wrap dense layers into columns sized to avoid pathological graph
+		// aspect ratios while preserving left-to-right depth order.
+		const nodesPerColumn = Math.max(
+			MIN_NODES_PER_COLUMN,
+			Math.ceil(
+				Math.sqrt(
+					(nodes.size * NODE_COLUMN_SPACING) /
+						(TARGET_GRAPH_ASPECT_RATIO * NODE_ROW_SPACING)
+				)
+			)
+		);
+		const maxColumnNodeCount = Math.max(
+			1,
+			...Array.from(nodesByLayer.values()).map(layerNodes =>
+				Math.min(layerNodes.length, nodesPerColumn)
+			)
+		);
+		const graphHeight =
+			GRAPH_PADDING * 2 +
+			Math.max(0, maxColumnNodeCount - 1) * NODE_ROW_SPACING;
+		const graphInnerHeight = graphHeight - GRAPH_PADDING * 2;
+		const orderedLayers = Array.from(nodesByLayer.keys()).sort((a, b) => a - b);
+		let layerStartX = GRAPH_PADDING;
 
-		nodesByLayer.forEach((layerNodes, layer) => {
-			const layerHeight = (layerNodes.length - 1) * nodeSpacing;
-			const layerStartY = startY - layerHeight / 2;
+		for (const layer of orderedLayers) {
+			const layerNodes = nodesByLayer.get(layer)!;
+			const columnCount = Math.ceil(layerNodes.length / nodesPerColumn);
 
 			layerNodes.forEach((node, index) => {
-				node.x = startX + layer * layerSpacing;
-				node.y = layerStartY + index * nodeSpacing + nodesByLayer.size * 50;
-			});
-		});
+				const column = Math.floor(index / nodesPerColumn);
+				const row = index % nodesPerColumn;
+				const columnNodeCount = Math.min(
+					nodesPerColumn,
+					layerNodes.length - column * nodesPerColumn
+				);
+				const columnHeight = (columnNodeCount - 1) * NODE_ROW_SPACING;
 
+				node.x = layerStartX + column * NODE_COLUMN_SPACING;
+				node.y =
+					GRAPH_PADDING +
+					(graphInnerHeight - columnHeight) / 2 +
+					row * NODE_ROW_SPACING;
+			});
+
+			layerStartX +=
+				Math.max(0, columnCount - 1) * NODE_COLUMN_SPACING + LAYER_SPACING;
+		}
+
+		const graphNodes = Array.from(nodes.values());
+		const nodeLookup = new Map(graphNodes.map(node => [node.id, node]));
 		return {
-			nodes: Array.from(nodes.values()),
+			nodes: graphNodes,
 			links: allLinks,
+			nodeLookup,
 		};
 	});
 
+	const graphBounds = useComputed(() =>
+		calculateGraphBounds(graphData.value.nodes)
+	);
+	const layoutSignature = graphBounds.value
+		? [
+				graphData.value.nodes.length,
+				graphData.value.links.length,
+				Math.round(graphBounds.value.minX),
+				Math.round(graphBounds.value.minY),
+				Math.round(graphBounds.value.maxX),
+				Math.round(graphBounds.value.maxY),
+			].join(":")
+		: "empty";
+
+	const applyViewTransform = (next: { offset: Point; zoom: number }) => {
+		if (Math.abs(zoom.value - next.zoom) > 0.001) {
+			zoom.value = next.zoom;
+		}
+
+		if (
+			Math.abs(panOffset.value.x - next.offset.x) > 0.5 ||
+			Math.abs(panOffset.value.y - next.offset.y) > 0.5
+		) {
+			panOffset.value = next.offset;
+		}
+	};
+
+	const fitView = () => {
+		applyViewTransform(
+			calculateFitTransform(graphBounds.value, viewportSize.value)
+		);
+	};
+
+	useEffect(() => {
+		if (!hasUserAdjustedView.value) {
+			fitView();
+		}
+	}, [layoutSignature, viewportSize.value.width, viewportSize.value.height]);
+
+	const getSvgPoint = (e: MouseEvent | WheelEvent): Point | null => {
+		const svg = svgRef.current;
+		if (!svg) return null;
+
+		const ctm = svg.getScreenCTM();
+		if (ctm) {
+			const point = svg.createSVGPoint();
+			point.x = e.clientX;
+			point.y = e.clientY;
+			const svgPoint = point.matrixTransform(ctm.inverse());
+			return { x: svgPoint.x, y: svgPoint.y };
+		}
+
+		const rect = svg.getBoundingClientRect();
+		if (!rect.width || !rect.height) return null;
+
+		return {
+			x: ((e.clientX - rect.left) / rect.width) * viewportSize.value.width,
+			y: ((e.clientY - rect.top) / rect.height) * viewportSize.value.height,
+		};
+	};
+
+	const schedulePanOffset = (nextOffset: Point) => {
+		pendingPanOffset.current = nextOffset;
+
+		if (panAnimationFrame.current !== null) return;
+
+		panAnimationFrame.current = requestAnimationFrame(() => {
+			panAnimationFrame.current = null;
+			if (pendingPanOffset.current) {
+				panOffset.value = pendingPanOffset.current;
+				pendingPanOffset.current = null;
+			}
+		});
+	};
+
 	const handleMouseDown = (e: MouseEvent) => {
 		if (e.button !== 0) return;
+		const point = getSvgPoint(e);
+		if (!point) return;
+
+		hasUserAdjustedView.value = true;
 		isPanning.value = true;
 		startPan.value = {
-			x: e.clientX - panOffset.value.x,
-			y: e.clientY - panOffset.value.y,
+			x: point.x - panOffset.value.x,
+			y: point.y - panOffset.value.y,
 		};
 	};
 
 	const handleMouseMove = (e: MouseEvent) => {
 		if (!isPanning.value) return;
-		panOffset.value = {
-			x: e.clientX - startPan.value.x,
-			y: e.clientY - startPan.value.y,
-		};
+		const point = getSvgPoint(e);
+		if (!point) return;
+
+		schedulePanOffset({
+			x: point.x - startPan.value.x,
+			y: point.y - startPan.value.y,
+		});
 	};
 
 	const handleMouseUp = () => {
@@ -333,28 +680,54 @@ export function GraphVisualization() {
 	const handleWheel = (e: WheelEvent) => {
 		e.preventDefault();
 
-		const container = containerRef.current;
-		if (!container) return;
+		const point = getSvgPoint(e);
+		if (!point) return;
 
-		const rect = container.getBoundingClientRect();
-		const mouseX = e.clientX - rect.left;
-		const mouseY = e.clientY - rect.top;
+		hasUserAdjustedView.value = true;
 
-		const delta = e.deltaY > 0 ? 0.96 : 1.04;
-		const newZoom = Math.min(Math.max(0.1, zoom.value * delta), 5);
+		const normalizedDeltaY =
+			e.deltaMode === WheelEvent.DOM_DELTA_LINE
+				? e.deltaY * 16
+				: e.deltaMode === WheelEvent.DOM_DELTA_PAGE
+					? e.deltaY * viewportSize.value.height
+					: e.deltaY;
+		const delta = Math.exp(-normalizedDeltaY * 0.0015);
+		const newZoom = Math.min(Math.max(MIN_ZOOM, zoom.value * delta), MAX_ZOOM);
 
 		const zoomRatio = newZoom / zoom.value;
 		panOffset.value = {
-			x: mouseX - (mouseX - panOffset.value.x) * zoomRatio,
-			y: mouseY - (mouseY - panOffset.value.y) * zoomRatio,
+			x: point.x - (point.x - panOffset.value.x) * zoomRatio,
+			y: point.y - (point.y - panOffset.value.y) * zoomRatio,
 		};
 
 		zoom.value = newZoom;
 	};
 
 	const resetView = () => {
-		panOffset.value = { x: 0, y: 0 };
-		zoom.value = 1;
+		hasUserAdjustedView.value = false;
+		fitView();
+	};
+
+	const focusNode = (nodeId: string) => {
+		selectedNodeId.value = nodeId;
+		showLargeFullGraph.value = false;
+		searchTerm.value = "";
+		hoveredNode.value = null;
+		hasUserAdjustedView.value = false;
+	};
+
+	const clearFocus = () => {
+		selectedNodeId.value = undefined;
+		showLargeFullGraph.value = false;
+		hoveredNode.value = null;
+		hasUserAdjustedView.value = false;
+	};
+
+	const showFullGraph = () => {
+		selectedNodeId.value = undefined;
+		showLargeFullGraph.value = true;
+		hoveredNode.value = null;
+		hasUserAdjustedView.value = false;
 	};
 
 	const toggleExportMenu = () => {
@@ -363,14 +736,6 @@ export function GraphVisualization() {
 
 	const mermaidIdPattern = /[^a-zA-Z0-9]/g;
 	const computeMermaidId = (id: string) => id.replace(mermaidIdPattern, "_");
-
-	const getNodeRadius = (node: GraphNode) => {
-		const baseRadius = 30;
-		const charWidth = 6.5;
-		const padding = 16;
-		const textWidth = node.name.length * charWidth + padding;
-		return Math.max(baseRadius, Math.min(textWidth / 2, 70));
-	};
 
 	const handleNodeMouseEnter = (node: GraphNode, e: MouseEvent) => {
 		hoveredNode.value = node;
@@ -443,12 +808,16 @@ export function GraphVisualization() {
 
 	const handleExportJSON = async () => {
 		showExportMenu.value = false;
-		const value = JSON.stringify(graphData.value, null, 2);
+		const exportData: GraphData = {
+			nodes: graphData.value.nodes,
+			links: graphData.value.links,
+		};
+		const value = JSON.stringify(exportData, null, 2);
 		copyToClipboard(value);
 		showToast("Copied to clipboard!");
 	};
 
-	if (graphData.value.nodes.length === 0) {
+	if (topologyData.value.nodes.length === 0) {
 		return (
 			<div className="graph-empty">
 				<div>
@@ -462,8 +831,8 @@ export function GraphVisualization() {
 		);
 	}
 
-	const svgWidth = Math.max(800, ...graphData.value.nodes.map(n => n.x + 100));
-	const svgHeight = Math.max(600, ...graphData.value.nodes.map(n => n.y + 100));
+	const viewBoxWidth = Math.max(1, viewportSize.value.width);
+	const viewBoxHeight = Math.max(1, viewportSize.value.height);
 
 	return (
 		<div className="graph-container">
@@ -477,12 +846,26 @@ export function GraphVisualization() {
 				onWheel={handleWheel}
 				style={{ cursor: isPanning.value ? "grabbing" : "grab" }}
 			>
+				{isLargeGraphHidden.value && (
+					<div className="graph-large-state">
+						<div>
+							<h3>{topologyData.value.nodes.length} reactive nodes</h3>
+							<p>
+								Search for a node to inspect its direct dependencies and
+								dependents.
+							</p>
+							<button onClick={showFullGraph}>Show full graph</button>
+						</div>
+					</div>
+				)}
+
 				<svg
 					ref={svgRef}
 					className="graph-svg"
-					width={svgWidth}
-					height={svgHeight}
-					viewBox={`0 0 ${svgWidth} ${svgHeight}`}
+					width="100%"
+					height="100%"
+					viewBox={`0 0 ${viewBoxWidth} ${viewBoxHeight}`}
+					preserveAspectRatio="none"
 				>
 					<defs>
 						<marker
@@ -502,12 +885,8 @@ export function GraphVisualization() {
 					>
 						<g className="links">
 							{graphData.value.links.map((link, index) => {
-								const sourceNode = graphData.value.nodes.find(
-									n => n.id === link.source
-								);
-								const targetNode = graphData.value.nodes.find(
-									n => n.id === link.target
-								);
+								const sourceNode = graphData.value.nodeLookup.get(link.source);
+								const targetNode = graphData.value.nodeLookup.get(link.target);
 
 								if (!sourceNode || !targetNode) return null;
 
@@ -542,11 +921,13 @@ export function GraphVisualization() {
 										? node.name.slice(0, maxChars - 1) + "…"
 										: node.name;
 								const isHovered = hoveredNode.value?.id === node.id;
+								const isSelected = selectedNode.value?.id === node.id;
 
 								return (
 									<g
 										key={node.id}
-										className={`graph-node-group ${isHovered ? "hovered" : ""}`}
+										className={`graph-node-group ${isHovered ? "hovered" : ""} ${isSelected ? "selected" : ""}`}
+										onClick={() => focusNode(node.id)}
 										onMouseEnter={(e: MouseEvent) =>
 											handleNodeMouseEnter(node, e)
 										}
@@ -575,45 +956,102 @@ export function GraphVisualization() {
 					</g>
 				</svg>
 
-				<div className="graph-controls">
-					<button
-						className="graph-reset-button"
-						onClick={resetView}
-						title="Reset view"
-					>
-						⟲ Reset View
-					</button>
-
-					<div ref={exportMenuRef} className="graph-export-container">
-						<button
-							className="graph-export-button"
-							onClick={toggleExportMenu}
-							title="Export graph"
-						>
-							↓ Export
-						</button>
-						{showExportMenu.value && (
-							<div className="graph-export-menu">
-								<button
-									className="graph-export-menu-item"
-									onClick={handleExportMermaid}
-								>
-									Mermaid
-								</button>
-								<button
-									className="graph-export-menu-item"
-									onClick={handleExportJSON}
-								>
-									JSON
-								</button>
+				<div
+					className="graph-controls"
+					onMouseDown={(event: MouseEvent) => event.stopPropagation()}
+				>
+					<div className="graph-search-container">
+						<input
+							type="search"
+							className="graph-search-input"
+							placeholder="Find a reactive node…"
+							aria-label="Find a reactive node"
+							value={searchTerm.value}
+							onInput={(event: Event) => {
+								searchTerm.value = (
+									event.currentTarget as HTMLInputElement
+								).value;
+							}}
+						/>
+						{searchTerm.value.trim() && (
+							<div className="graph-search-results">
+								{searchResults.value.length > 0 ? (
+									searchResults.value.map(node => (
+										<button
+											key={node.id}
+											className="graph-search-result"
+											onClick={() => focusNode(node.id)}
+										>
+											<span>{node.name}</span>
+											<small>
+												{node.type} · {node.id.slice(-7)}
+											</small>
+										</button>
+									))
+								) : (
+									<div className="graph-search-empty">No matching nodes</div>
+								)}
 							</div>
 						)}
 					</div>
 
-					<div className="graph-zoom-indicator" title="Zoom level">
-						{Math.round(zoom.value * 100)}%
-					</div>
+					{selectedNode.value && (
+						<button className="graph-focus-button" onClick={clearFocus}>
+							Clear focus
+						</button>
+					)}
+
+					{!isLargeGraphHidden.value && (
+						<>
+							<button
+								className="graph-reset-button"
+								onClick={resetView}
+								title="Fit graph to viewport"
+							>
+								⟲ Fit View
+							</button>
+
+							<div ref={exportMenuRef} className="graph-export-container">
+								<button
+									className="graph-export-button"
+									onClick={toggleExportMenu}
+									title="Export graph"
+								>
+									↓ Export
+								</button>
+								{showExportMenu.value && (
+									<div className="graph-export-menu">
+										<button
+											className="graph-export-menu-item"
+											onClick={handleExportMermaid}
+										>
+											Mermaid
+										</button>
+										<button
+											className="graph-export-menu-item"
+											onClick={handleExportJSON}
+										>
+											JSON
+										</button>
+									</div>
+								)}
+							</div>
+
+							<div className="graph-zoom-indicator" title="Zoom level">
+								{Math.round(zoom.value * 100)}%
+							</div>
+						</>
+					)}
 				</div>
+
+				{selectedNode.value && (
+					<div className="graph-focus-summary">
+						Showing {graphData.value.nodes.length} of{" "}
+						{topologyData.value.nodes.length} nodes around{" "}
+						<strong>{selectedNode.value.name}</strong>
+						<button onClick={showFullGraph}>Show all</button>
+					</div>
+				)}
 
 				{toastText.value && (
 					<div className="graph-toast">{toastText.value}</div>

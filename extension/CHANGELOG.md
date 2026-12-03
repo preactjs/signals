@@ -1,5 +1,98 @@
 # preact-signals-devtools
 
+## 1.1.26
+
+### Patch Changes
+
+- Updated dependencies [[`7528bce`](https://github.com/preactjs/signals/commit/7528bce29fe457ae5bcff740cece8b703a651681), [`500b790`](https://github.com/preactjs/signals/commit/500b7904ebd409471beba7e5ca923a0548ead9ba), [`42d2c5f`](https://github.com/preactjs/signals/commit/42d2c5f2cd37221dbf1a66652abee2e0c1f26f79), [`19e6e73`](https://github.com/preactjs/signals/commit/19e6e73a673484f3347e36bc1f569cec8baecd97)]:
+  - @preact/signals-core@1.14.5
+  - @preact/signals@2.11.4
+  - @preact/signals-devtools-ui@0.5.0
+
+## 1.1.25
+
+### Patch Changes
+
+- Updated dependencies [[`04445ba`](https://github.com/preactjs/signals/commit/04445ba15a095b7f11d5095ad83254bc180b05bc)]:
+  - @preact/signals@2.11.3
+  - @preact/signals-devtools-ui@0.5.0
+
+## 1.1.24
+
+### Patch Changes
+
+- Updated dependencies [[`7526ad0`](https://github.com/preactjs/signals/commit/7526ad0687e2c94c710fbd405d529c137594f043)]:
+  - @preact/signals@2.11.2
+  - @preact/signals-devtools-ui@0.5.0
+
+## 1.1.23
+
+### Patch Changes
+
+- Updated dependencies [[`bb9cd0a`](https://github.com/preactjs/signals/commit/bb9cd0a1e58534d8c7cb5975ea0829c9dbc14268)]:
+  - @preact/signals@2.11.1
+  - @preact/signals-devtools-ui@0.5.0
+
+## 1.1.22
+
+### Patch Changes
+
+- Updated dependencies [[`e83a981`](https://github.com/preactjs/signals/commit/e83a9815de29d661ebf843c2d34361f3ad4f9ed1)]:
+  - @preact/signals@2.11.0
+  - @preact/signals-devtools-ui@0.5.0
+
+## 1.1.21
+
+### Patch Changes
+
+- Updated dependencies [[`950b2b8`](https://github.com/preactjs/signals/commit/950b2b81cec0a30af6260a56ec7cc2f55def900e)]:
+  - @preact/signals@2.10.1
+  - @preact/signals-devtools-ui@0.5.0
+
+## 1.1.20
+
+### Patch Changes
+
+- Updated dependencies [[`75e8a8b`](https://github.com/preactjs/signals/commit/75e8a8b94593b149364137bcebaaf33c30214776), [`6b051b5`](https://github.com/preactjs/signals/commit/6b051b538622951a9bb10ba9655cb4ae12872f9a), [`b38cacf`](https://github.com/preactjs/signals/commit/b38cacf6045a65f1869ca5a154ce95d6a4209fa2), [`9d03b7e`](https://github.com/preactjs/signals/commit/9d03b7ee93d7ed0ffbd553cdff6df728125767ea), [`a4ced54`](https://github.com/preactjs/signals/commit/a4ced54d9d8cc2186038cd8466cc4ab8c97adaed), [`8d5adb1`](https://github.com/preactjs/signals/commit/8d5adb1a1f1b679f4aa02e6bc384974535705d90), [`ee06f32`](https://github.com/preactjs/signals/commit/ee06f32ca40602733a2def3ed3e169c12ef785f6)]:
+  - @preact/signals-devtools-ui@0.5.0
+  - @preact/signals@2.10.0
+  - @preact/signals-devtools-adapter@0.5.0
+
+## 1.1.19
+
+### Patch Changes
+
+- Updated dependencies [[`89000a2`](https://github.com/preactjs/signals/commit/89000a24d02bb352e2a1a2dcb971edda413184f4)]:
+  - @preact/signals@2.9.4
+  - @preact/signals-devtools-ui@0.4.3
+
+## 1.1.18
+
+### Patch Changes
+
+- Updated dependencies [[`2910fbf`](https://github.com/preactjs/signals/commit/2910fbf302ab2d914ff055f5159a0a75a6b86c49), [`76f9155`](https://github.com/preactjs/signals/commit/76f9155815fe9f2918f98018984f7ec959cc0aea), [`d40746b`](https://github.com/preactjs/signals/commit/d40746be3c7575209d6325ff250c91dd72d6ef18), [`6b0a76c`](https://github.com/preactjs/signals/commit/6b0a76cbc414a8e619fb00445318c2d37fc3b6d5)]:
+  - @preact/signals-core@1.14.4
+  - @preact/signals@2.9.3
+  - @preact/signals-devtools-ui@0.4.3
+
+## 1.1.17
+
+### Patch Changes
+
+- Updated dependencies [[`e76780c`](https://github.com/preactjs/signals/commit/e76780c7800febc10f57d15cd34166c2f19c65d0), [`beb84c1`](https://github.com/preactjs/signals/commit/beb84c19d67c54d85e68ac033ac797b5792d1f8f), [`e0ce9fd`](https://github.com/preactjs/signals/commit/e0ce9fdf92df7f0ece2c89d44554c39f36dc6882)]:
+  - @preact/signals@2.9.2
+  - @preact/signals-core@1.14.3
+  - @preact/signals-devtools-ui@0.4.3
+
+## 1.1.16
+
+### Patch Changes
+
+- Updated dependencies [[`7d3b123`](https://github.com/preactjs/signals/commit/7d3b1238ab879c54279bded4a64eb45871560778), [`980189c`](https://github.com/preactjs/signals/commit/980189cc3be1700b6465a8804ce640948d12a27f), [`6a38fb6`](https://github.com/preactjs/signals/commit/6a38fb657796c9584938bea66bc82e4efb857081), [`ebcee90`](https://github.com/preactjs/signals/commit/ebcee906dbf3e0de5ccf58cb2b10209e1d28b5ac)]:
+  - @preact/signals-devtools-adapter@0.4.1
+  - @preact/signals-devtools-ui@0.4.3
+  - @preact/signals@2.9.1
+
 ## 1.1.15
 
 ### Patch Changes

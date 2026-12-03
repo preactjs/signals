@@ -1,5 +1,33 @@
 # @preact/signals-core
 
+## 1.14.5
+
+### Patch Changes
+
+- [#987](https://github.com/preactjs/signals/pull/987) [`7528bce`](https://github.com/preactjs/signals/commit/7528bce29fe457ae5bcff740cece8b703a651681) Thanks [@SisyphusZheng](https://github.com/SisyphusZheng)! - Dispose captured effects when a `createModel` factory throws.
+
+- [#988](https://github.com/preactjs/signals/pull/988) [`500b790`](https://github.com/preactjs/signals/commit/500b7904ebd409471beba7e5ca923a0548ead9ba) Thanks [@SisyphusZheng](https://github.com/SisyphusZheng)! - End the batch when a self-disposing effect's cleanup throws.
+
+- [#984](https://github.com/preactjs/signals/pull/984) [`19e6e73`](https://github.com/preactjs/signals/commit/19e6e73a673484f3347e36bc1f569cec8baecd97) Thanks [@SisyphusZheng](https://github.com/SisyphusZheng)! - Fix `createModel` to also wrap class prototype methods as actions. This includes `toString`/`toJSON`, and the actions are not auto-bound.
+
+## 1.14.4
+
+### Patch Changes
+
+- [#947](https://github.com/preactjs/signals/pull/947) [`2910fbf`](https://github.com/preactjs/signals/commit/2910fbf302ab2d914ff055f5159a0a75a6b86c49) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Fix computeds returning stale values after a batch reverts a signal to its original value.
+
+  Reconciling a reverted batch write used to roll the signal's version number back, breaking version monotonicity. A lazy computed that read the signal during the batch had already observed the intermediate version, so a later write could re-mint that same version number for a different value and the computed would treat it as unchanged forever. Subscriber nodes that saw the pre-batch version are now fast-forwarded instead, keeping the no-op skip optimization without ever reusing version numbers.
+
+- [#945](https://github.com/preactjs/signals/pull/945) [`d40746b`](https://github.com/preactjs/signals/commit/d40746be3c7575209d6325ff250c91dd72d6ef18) Thanks [@andrewiggins](https://github.com/andrewiggins)! - Prevent model effect capture while creating effects inside `untracked()` and `action()` callbacks.
+
+  If you create an `effect()` inside an `untracked()` callback within a `createModel()` factory, that effect is no longer disposed when the model is disposed. Use the disposer returned by `effect()` to clean it up manually.
+
+## 1.14.3
+
+### Patch Changes
+
+- [#937](https://github.com/preactjs/signals/pull/937) [`beb84c1`](https://github.com/preactjs/signals/commit/beb84c19d67c54d85e68ac033ac797b5792d1f8f) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Optimize bundle size
+
 ## 1.14.2
 
 ### Patch Changes

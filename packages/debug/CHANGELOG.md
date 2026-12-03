@@ -1,5 +1,17 @@
 # @preact/signals-debug
 
+## 1.5.0
+
+### Minor Changes
+
+- [#964](https://github.com/preactjs/signals/pull/964) [`8d5adb1`](https://github.com/preactjs/signals/commit/8d5adb1a1f1b679f4aa02e6bc384974535705d90) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Add Performance Insights for instance-level update hotspots and explicitly instrumented no-output-change computed recomputations.
+
+## 1.4.3
+
+### Patch Changes
+
+- [#928](https://github.com/preactjs/signals/pull/928) [`7d3b123`](https://github.com/preactjs/signals/commit/7d3b1238ab879c54279bded4a64eb45871560778) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Clean up DevTools integration types and configuration payload handling. The debug package now sends normalized settings payloads, adapters accept current and legacy config/availability messages, and the UI disposes adapter subscriptions when contexts are destroyed.
+
 ## 1.4.2
 
 ### Patch Changes
