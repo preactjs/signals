@@ -92,6 +92,55 @@ function setCurrentUpdater(updater?: Effect) {
 	finishUpdate = updater && updater._start();
 }
 
+/**
+ * Make a component the owner of something its hooks memoized, and return the
+ * cleanup for the effect this is called from.
+ *
+ * Since Preact 11.0.1 a parked Suspense tree cleans up its effects and runs
+ * them again on reveal while memoized hook state survives. An effect cleanup
+ * that disposes would leave the component using a disposed instance, so the
+ * unmount hook disposes instead.
+ */
+function own(component: AugmentedComponent | undefined, dispose: () => void) {
+	if (!component) return dispose;
+
+	const hooks = component.__H;
+	const owned = component._owned || (component._owned = []);
+	if (owned.indexOf(dispose) < 0) owned.push(dispose);
+
+	return () => {
+		// Older versions throw the hook state of a parked tree away right after
+		// this cleanup and never unmount it. Hot reloading can reset it too.
+		queueMicrotask(() => {
+			const owned = component._owned;
+			const index = owned ? owned.indexOf(dispose) : -1;
+			if (index >= 0 && component.__H !== hooks) {
+				owned!.splice(index, 1);
+				dispose();
+			}
+		});
+	};
+}
+
+function disposeOwned(component: AugmentedComponent) {
+	const owned = component._owned;
+	if (owned) {
+		component._owned = undefined;
+		let error: unknown;
+		let hasErrored = false;
+		for (let i = 0; i < owned.length; i++) {
+			try {
+				owned[i]();
+			} catch (err) {
+				error = err;
+				hasErrored = true;
+			}
+		}
+		// @ts-ignore-next-line private options hooks usage
+		if (hasErrored) options[OptionsTypes.CATCH_ERROR](error, component.__v);
+	}
+}
+
 function createUpdater(update: () => void, name: string) {
 	let updater!: Effect;
 	effect(
@@ -415,6 +464,7 @@ hook(OptionsTypes.UNMOUNT, (old, vnode: VNode) => {
 				component._updater = undefined;
 				updater._dispose();
 			}
+			disposeOwned(component);
 		}
 	}
 	old(vnode);
@@ -554,17 +604,17 @@ export function useAsyncComputed<T>(
 		[]
 	);
 	const instance = (owned || source) as AsyncComputedSignal<T>;
+	const owner = currentComponent;
 	useLayoutEffect(() => {
 		if (!owned || !activation) return;
 
+		const disown = own(owner, owned.dispose);
 		activation.value = true;
+		// A parked Suspense tree runs this effect again on reveal, so only pause
+		// here. The owner disposes the instance.
 		return () => {
 			activation.value = false;
-			// Strict effects can clean up and restart the same hook state. Defer
-			// final disposal so a same-turn restart can reactivate it.
-			queueMicrotask(() => {
-				if (!activation.peek()) instance.dispose();
-			});
+			disown();
 		};
 	}, [instance]);
 
@@ -668,7 +718,8 @@ export function useModel<TModel>(
 		| (() => Model<TModel>);
 
 	const inst = useMemo(() => (factory as InternalFactory)(), []);
-	useEffect(() => inst[Symbol.dispose], [inst]);
+	const owner = currentComponent;
+	useEffect(() => own(owner, inst[Symbol.dispose]), [inst]);
 	return inst;
 }
 

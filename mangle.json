@@ -69,6 +69,7 @@
       "$_signal": "s",
       "$_updater": "__$u",
       "$_updateFlags": "__$f",
+      "$_owned": "__$o",
       "$_updaters": "U"
     }
   }
