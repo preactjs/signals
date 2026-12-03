@@ -21,7 +21,6 @@ import {
 	version as reactVersion,
 } from "react";
 import { useSyncExternalStore } from "use-sync-external-store/shim/index.js";
-import type { SignalsDevToolsAPI } from "../../../debug/src/devtools";
 
 const [major] = reactVersion.split(".").map(Number);
 const Empty = [] as const;
@@ -31,8 +30,12 @@ const ReactElemType = Symbol.for(
 	major >= 19 ? "react.transitional.element" : "react.element"
 );
 
+// Set by @preact/signals-debug. Not declared on the global Window type, so the
+// published declarations don't depend on the debug package.
 const DEVTOOLS_ENABLED =
-	typeof window !== "undefined" && !!window.__PREACT_SIGNALS_DEVTOOLS__;
+	typeof window !== "undefined" &&
+	!!(window as { __PREACT_SIGNALS_DEVTOOLS__?: unknown })
+		.__PREACT_SIGNALS_DEVTOOLS__;
 
 export function wrapJsx<T>(jsx: T): T {
 	if (typeof jsx !== "function") return jsx;
@@ -537,12 +540,6 @@ export function useSignalEffect(
 			return callback.current();
 		}, options);
 	}, Empty);
-}
-
-declare global {
-	interface Window {
-		__PREACT_SIGNALS_DEVTOOLS__: SignalsDevToolsAPI;
-	}
 }
 
 /** See comment in packages/core/src/index.ts on the same interface for an explanation */
