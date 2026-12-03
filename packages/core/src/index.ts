@@ -9,6 +9,7 @@ const OUTDATED = 1 << 2;
 const DISPOSED = 1 << 3;
 const HAS_ERROR = 1 << 4;
 const TRACKING = 1 << 5;
+const SUBSCRIBING = 1 << 6;
 
 // A linked list node used to track dependencies (sources) and dependents (targets).
 // Also used to remember the source's last version number that the target saw.
@@ -697,24 +698,28 @@ Computed.prototype._refresh = function () {
 };
 
 Computed.prototype._subscribe = function (node) {
-	if (this._targets === undefined) {
-		this._flags |= OUTDATED | TRACKING;
+	if (this._targets === undefined && !(this._flags & SUBSCRIBING)) {
+		this._flags |= OUTDATED | TRACKING | SUBSCRIBING;
 
-		// A computed signal subscribes lazily to its dependencies when it
-		// gets its first subscriber. Subscribing can run a `watched` callback
-		// that re-evaluates this computed, which reorders its sources: start over
-		// so no source is skipped. Subscribing again is a no-op.
-		for (let node = this._sources; node !== undefined; ) {
-			const globalVersion = this._globalVersion;
-			node._source._subscribe(node);
-			node =
-				globalVersion === this._globalVersion
-					? node._nextSource
-					: this._sources;
+		try {
+			// A computed signal subscribes lazily to its dependencies when it
+			// gets its first subscriber. Subscribing can run a `watched` callback
+			// that re-evaluates this computed, which reorders its sources: start
+			// over so no source is skipped. Subscribing again is a no-op.
+			for (let source = this._sources; source !== undefined; ) {
+				const globalVersion = this._globalVersion;
+				source._source._subscribe(source);
+				source =
+					globalVersion === this._globalVersion
+						? source._nextSource
+						: this._sources;
+			}
+		} finally {
+			this._flags &= ~SUBSCRIBING;
+			// A `watched` callback may have re-evaluated this computed and then
+			// changed a source that wasn't subscribed yet.
+			this._flags |= OUTDATED;
 		}
-		// A `watched` callback may also have re-evaluated this computed and then
-		// changed a source that wasn't subscribed yet.
-		this._flags |= OUTDATED;
 	}
 	Signal.prototype._subscribe.call(this, node);
 };
@@ -726,7 +731,9 @@ Computed.prototype._unsubscribe = function (node) {
 
 		// Computed signal unsubscribes from its dependencies when it loses its last subscriber.
 		// This makes it possible for unreferences subgraphs of computed signals to get garbage collected.
-		if (this._targets === undefined) {
+		// A watched callback can add and remove a temporary subscriber while
+		// the first subscription is still linking the sources.
+		if (this._targets === undefined && !(this._flags & SUBSCRIBING)) {
 			this._flags &= ~TRACKING;
 
 			for (

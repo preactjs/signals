@@ -298,7 +298,9 @@ function createEffectStore(
 				prev !== undefined &&
 				next._source === prev._source
 			) {
-				prev._version = next._version;
+				// A no-op batch between render and commit can advance the
+				// subscribed node to an equivalent version.
+				if (next._version > prev._version) prev._version = next._version;
 				next = next._nextSource;
 				prev = prev._nextSource;
 			}

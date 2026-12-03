@@ -1,4 +1,9 @@
-import React, { createElement, Suspense, useState } from "react";
+import React, {
+	createElement,
+	Suspense,
+	useLayoutEffect,
+	useState,
+} from "react";
 import { flushSync } from "react-dom";
 import { batch, computed, createModel, signal } from "@preact/signals-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -264,5 +269,47 @@ describe("commit-time subscriptions: edge cases", () => {
 			source.value = 1;
 		});
 		expect(scratch.textContent).toBe("1");
+	});
+
+	it("keeps a reconciled subscription current when its render commits after a no-op batch", async () => {
+		const { useSignals } = await import("@preact/signals-react/runtime");
+		const source = signal(0);
+		const rendered = vi.fn();
+		function bounce() {
+			batch(() => {
+				source.value = 1;
+				source.value = 0;
+			});
+		}
+
+		function Child({ epoch }: { epoch: number }) {
+			useLayoutEffect(() => {
+				if (epoch === 1) bounce();
+			}, [epoch]);
+			return null;
+		}
+
+		/** @noUseSignals */
+		function App({ epoch }: { epoch: number }) {
+			const store = useSignals(1);
+			try {
+				rendered();
+				return (
+					<div>
+						{source.value}
+						<Child epoch={epoch} />
+					</div>
+				);
+			} finally {
+				store.f();
+			}
+		}
+
+		await act(() => root.render(<App epoch={0} />));
+		await act(() => root.render(<App epoch={1} />));
+		expect(scratch.textContent).toBe("0");
+		rendered.mockClear();
+		await act(bounce);
+		expect(rendered).not.toHaveBeenCalled();
 	});
 });

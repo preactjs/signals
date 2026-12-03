@@ -248,6 +248,41 @@ describe("signal", () => {
 			dispose();
 		});
 
+		it("should keep sources linked when watched briefly subscribes to the same computed", () => {
+			const later = signal(2);
+			const first = signal(1, {
+				watched() {
+					total.subscribe(() => {})();
+				},
+			});
+			const total = computed(() => first.value + later.value);
+			expect(total.peek()).to.equal(3);
+			const values: number[] = [];
+			const dispose = total.subscribe(value => values.push(value));
+			first.value = 4;
+			expect(values).to.deep.equal([3, 6]);
+			dispose();
+		});
+
+		it("should finish subscribing when watched briefly subscribes and refreshes the computed", () => {
+			const later = signal(0);
+			let calls = 0;
+			const first = signal(1, {
+				watched() {
+					// Bound the retries so a regression fails instead of hanging.
+					if (++calls === 3) return;
+					total.subscribe(() => {})();
+					later.value++;
+					total.peek();
+				},
+			});
+			const total = computed(() => first.value + later.value);
+			expect(total.peek()).to.equal(1);
+			const dispose = total.subscribe(() => {});
+			expect(calls).to.equal(1);
+			dispose();
+		});
+
 		it("should subscribe every source when watched reorders a computed's sources", () => {
 			const reverse = signal(false);
 			const later = signal(2);
