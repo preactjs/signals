@@ -558,13 +558,10 @@ export function useAsyncComputed<T>(
 		if (!owned || !activation) return;
 
 		activation.value = true;
+		// Only deactivate: the same hook state can be reactivated after effect
+		// replay, and an inactive instance subscribes to nothing but `activation`.
 		return () => {
 			activation.value = false;
-			// Strict effects can clean up and restart the same hook state. Defer
-			// final disposal so a same-turn restart can reactivate it.
-			queueMicrotask(() => {
-				if (!activation.peek()) instance.dispose();
-			});
 		};
 	}, [instance]);
 

@@ -101,4 +101,64 @@ describe("useAsyncComputed with compat", () => {
 		deferreds[1].resolve();
 		external.dispose();
 	});
+
+	it("keeps a callback-created instance tracking after its boundary suspends again", async () => {
+		const dependency = signal("a");
+		const resource = signal<{ promise: Promise<void>; done: boolean } | null>(
+			null
+		);
+		let runs = 0;
+		function App() {
+			const result = useAsyncComputed(() => {
+				runs++;
+				return Promise.resolve(dependency.value);
+			});
+			const current = resource.value;
+			if (current && !current.done) throw current.promise;
+			return <p>{result.value}</p>;
+		}
+
+		await act(async () => {
+			render(
+				<Suspense fallback={<span>loading</span>}>
+					<App />
+				</Suspense>,
+				scratch
+			);
+			await tick();
+		});
+		expect(scratch.textContent).to.equal("a");
+
+		const deferred = defer();
+		const pending = { promise: deferred.promise, done: false };
+		await act(async () => {
+			resource.value = pending;
+			await tick();
+		});
+		expect(scratch.textContent).to.equal("loading");
+
+		await act(async () => {
+			pending.done = true;
+			deferred.resolve();
+			await tick();
+		});
+		// Preact 10 recreates the instance on reveal, let it settle.
+		await act(tick);
+		expect(scratch.textContent).to.equal("a");
+
+		await act(async () => {
+			dependency.value = "b";
+			await tick();
+		});
+		expect(scratch.textContent).to.equal("b");
+
+		await act(async () => {
+			render(null, scratch);
+			await tick();
+		});
+		runs = 0;
+		dependency.value = "c";
+		await tick();
+		expect(runs).to.equal(0);
+	});
 });

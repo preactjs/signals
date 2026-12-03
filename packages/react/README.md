@@ -130,7 +130,7 @@ If your model needs constructor arguments, pass a factory function to `useModel`
 
 #### `useAsyncComputed`
 
-`useAsyncComputed` creates an async computed for the component and disposes it on unmount. Read reactive inputs before the first `await`; signal reads after an `await` are not tracked.
+`useAsyncComputed` creates an async computed for the component and stops it on unmount. Read reactive inputs before the first `await`; signal reads after an `await` are not tracked.
 
 ```js
 import { signal, useAsyncComputed } from "@preact/signals-react";

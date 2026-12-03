@@ -142,7 +142,7 @@ describe("useAsyncComputed", () => {
 		expect(scratch.textContent).to.equal("error:boom");
 	});
 
-	it("disposes callback-created instances on unmount", async () => {
+	it("stops callback-created instances on unmount", async () => {
 		const dependency = signal(1);
 		const deferred = defer<number>();
 		let runs = 0;

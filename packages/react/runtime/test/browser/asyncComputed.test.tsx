@@ -1,8 +1,9 @@
 // @ts-expect-error React's act environment flag is intentionally global.
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
+import * as React from "react";
 import { Component, createElement, StrictMode, Suspense } from "react";
-import type { ReactNode } from "react";
+import type { ComponentType, ReactNode } from "react";
 import { asyncComputed, signal } from "@preact/signals-core";
 import { useAsyncComputed, useSignals } from "@preact/signals-react/runtime";
 import {
@@ -25,6 +26,11 @@ function defer<T = void>() {
 }
 
 const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+
+// React 19.2+
+const Activity = (React as any).Activity as
+	| ComponentType<{ mode: "visible" | "hidden"; children: ReactNode }>
+	| undefined;
 
 function track<T>(dependency: unknown, value: T): T {
 	void dependency;
@@ -119,6 +125,43 @@ describe("useAsyncComputed", () => {
 		expect(scratch.textContent).to.equal("ready");
 	});
 
+	it.skipIf(!Activity)(
+		"keeps tracking after an Activity is hidden and shown",
+		async () => {
+			const dependency = signal("a");
+			function App() {
+				useSignals();
+				const result = useAsyncComputed(() =>
+					Promise.resolve(dependency.value)
+				);
+				return <p>{result.value ?? "none"}</p>;
+			}
+			const tree = (mode: "visible" | "hidden") => {
+				const Boundary = Activity!;
+				return (
+					<Boundary mode={mode}>
+						<App />
+					</Boundary>
+				);
+			};
+
+			await render(tree("visible"));
+			await act(tick);
+			expect(scratch.textContent).to.equal("a");
+
+			await render(tree("hidden"));
+			await act(tick);
+			await render(tree("visible"));
+			await act(tick);
+
+			await act(async () => {
+				dependency.value = "b";
+				await tick();
+			});
+			expect(scratch.textContent).to.equal("b");
+		}
+	);
+
 	it("throws errors to an error boundary by default", async () => {
 		const deferred = defer<string>();
 		function App() {
@@ -185,7 +228,7 @@ describe("useAsyncComputed", () => {
 		expect(scratch.textContent).to.equal("error:boom");
 	});
 
-	it("disposes callback-created instances on unmount", async () => {
+	it("stops callback-created instances on unmount", async () => {
 		const dependency = signal(1);
 		const deferred = defer<number>();
 		let runs = 0;
