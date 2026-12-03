@@ -1251,7 +1251,8 @@ export function asyncComputed<T>(
 	}
 
 	const dispose = effect(
-		() => {
+		function (this: unknown) {
+			const self = this as Effect;
 			const id = ++runId;
 			let result: PromiseLike<T> | T;
 			let isThenable: boolean;
@@ -1281,8 +1282,12 @@ export function asyncComputed<T>(
 				settle(id, false, result);
 			}
 
-			return () => {
-				if (id === runId) {
+			return function cleanup() {
+				if (self._fn && self._flags & DISPOSED) {
+					// Paused with its model: stay pending so readers keep waiting,
+					// and run this again on resume or dispose.
+					self._cleanup = cleanup;
+				} else if (id === runId) {
 					runId++;
 					pending.value = false;
 					finishSettlement();

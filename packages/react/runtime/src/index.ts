@@ -559,8 +559,11 @@ export function useModel<TModel>(
 
 	const [inst] = useState(() => (factory as InternalFactory)());
 	const paused = useRef(false);
-	useEffect(() => {
+	// A layout effect resumes before paint, so effect-derived state that went
+	// stale while paused is not shown.
+	useIsomorphicLayoutEffect(() => {
 		const d = inst[Symbol.dispose] as (s?: unknown, r?: number) => void;
+		if (!d) return;
 		if (paused.current) {
 			paused.current = false;
 			d(inst, 1);

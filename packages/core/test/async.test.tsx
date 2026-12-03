@@ -223,4 +223,76 @@ describe("asyncComputed", () => {
 		expect(runs).to.equal(1);
 		expect(model.result.value).to.equal(undefined);
 	});
+
+	describe("in a paused model", () => {
+		function createPausable() {
+			const deferreds: ReturnType<typeof defer<string>>[] = [];
+			const Model = createModel(() => ({
+				result: asyncComputed(() => {
+					const deferred = defer<string>();
+					deferreds.push(deferred);
+					return deferred.promise;
+				}),
+			}));
+			const model = new Model();
+			const dispose = model[Symbol.dispose] as (
+				sentinel?: unknown,
+				resume?: number
+			) => void;
+			return {
+				model,
+				deferreds,
+				pause: () => dispose(model, 0),
+				resume: () => dispose(model, 1),
+			};
+		}
+
+		it("stays pending and settles with the resumed run", async () => {
+			const { model, deferreds, pause, resume } = createPausable();
+			const settlement = model.result.settlement;
+
+			pause();
+			expect(model.result.pending.value).to.equal(true);
+			expect(model.result.settlement).to.equal(settlement);
+
+			resume();
+			expect(deferreds.length).to.equal(2);
+			expect(model.result.pending.value).to.equal(true);
+			await settlement;
+
+			deferreds[0].resolve("stale");
+			await tick();
+			expect(model.result.settled.value).to.equal(false);
+
+			deferreds[1].resolve("fresh");
+			await model.result.settlement;
+			expect(model.result.value).to.equal("fresh");
+			expect(model.result.pending.value).to.equal(false);
+		});
+
+		it("settles a run that finishes while paused", async () => {
+			const { model, deferreds, pause } = createPausable();
+			const settlement = model.result.settlement;
+
+			pause();
+			deferreds[0].resolve("done");
+			await settlement;
+			expect(model.result.value).to.equal("done");
+			expect(model.result.pending.value).to.equal(false);
+		});
+
+		it("releases readers and ignores the run when disposed", async () => {
+			const { model, deferreds, pause } = createPausable();
+			const settlement = model.result.settlement;
+
+			pause();
+			model[Symbol.dispose]();
+			await settlement;
+			expect(model.result.pending.value).to.equal(false);
+
+			deferreds[0].resolve("late");
+			await tick();
+			expect(model.result.value).to.equal(undefined);
+		});
+	});
 });

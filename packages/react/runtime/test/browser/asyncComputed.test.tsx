@@ -4,8 +4,12 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 import * as React from "react";
 import { Component, createElement, StrictMode, Suspense } from "react";
 import type { ComponentType, ReactNode } from "react";
-import { asyncComputed, signal } from "@preact/signals-core";
-import { useAsyncComputed, useSignals } from "@preact/signals-react/runtime";
+import { asyncComputed, createModel, signal } from "@preact/signals-core";
+import {
+	useAsyncComputed,
+	useModel,
+	useSignals,
+} from "@preact/signals-react/runtime";
 import {
 	Root,
 	act,
@@ -31,6 +35,11 @@ const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 const Activity = (React as any).Activity as
 	| ComponentType<{ mode: "visible" | "hidden"; children: ReactNode }>
 	| undefined;
+
+function inActivity(mode: "visible" | "hidden", children: ReactNode) {
+	const Mode = Activity!;
+	return <Mode mode={mode}>{children}</Mode>;
+}
 
 function track<T>(dependency: unknown, value: T): T {
 	void dependency;
@@ -136,22 +145,14 @@ describe("useAsyncComputed", () => {
 				);
 				return <p>{result.value ?? "none"}</p>;
 			}
-			const tree = (mode: "visible" | "hidden") => {
-				const Boundary = Activity!;
-				return (
-					<Boundary mode={mode}>
-						<App />
-					</Boundary>
-				);
-			};
 
-			await render(tree("visible"));
+			await render(inActivity("visible", <App />));
 			await act(tick);
 			expect(scratch.textContent).to.equal("a");
 
-			await render(tree("hidden"));
+			await render(inActivity("hidden", <App />));
 			await act(tick);
-			await render(tree("visible"));
+			await render(inActivity("visible", <App />));
 			await act(tick);
 
 			await act(async () => {
@@ -159,6 +160,47 @@ describe("useAsyncComputed", () => {
 				await tick();
 			});
 			expect(scratch.textContent).to.equal("b");
+		}
+	);
+
+	it.skipIf(!Activity)(
+		"keeps a reader suspended on a pending async computed of a paused model",
+		async () => {
+			const user = defer<{ name: string }>();
+			const UserModel = createModel(() => ({
+				user: asyncComputed(() => user.promise),
+			}));
+			const seen: unknown[] = [];
+			function Details({ model }: { model: InstanceType<typeof UserModel> }) {
+				useSignals();
+				const result = useAsyncComputed(model.user, { suspend: true });
+				seen.push(result.value);
+				return <p>{result.value?.name}</p>;
+			}
+			function Page() {
+				const model = useModel(UserModel);
+				return (
+					<Suspense fallback={<span>inner</span>}>
+						<Details model={model} />
+					</Suspense>
+				);
+			}
+
+			await render(inActivity("visible", <Page />));
+			await act(tick);
+			expect(scratch.textContent).to.equal("inner");
+
+			await render(inActivity("hidden", <Page />));
+			await act(tick);
+			await render(inActivity("visible", <Page />));
+			await act(tick);
+
+			await act(async () => {
+				user.resolve({ name: "Ada" });
+				await tick();
+			});
+			expect(scratch.textContent).to.equal("Ada");
+			expect(seen).not.to.include(undefined);
 		}
 	);
 
