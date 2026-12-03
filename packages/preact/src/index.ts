@@ -668,7 +668,18 @@ export function useModel<TModel>(
 		| (() => Model<TModel>);
 
 	const inst = useMemo(() => (factory as InternalFactory)(), []);
-	useEffect(() => inst[Symbol.dispose], [inst]);
+	const paused = useRef(false);
+	useEffect(() => {
+		const d = inst[Symbol.dispose] as (s?: unknown, r?: number) => void;
+		if (paused.current) {
+			paused.current = false;
+			d(inst, 1);
+		}
+		return () => {
+			paused.current = true;
+			d(inst, 0);
+		};
+	}, [inst]);
 	return inst;
 }
 

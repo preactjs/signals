@@ -1,4 +1,4 @@
-import { createModel, signal, useModel } from "@preact/signals";
+import { createModel, effect, signal, useModel } from "@preact/signals";
 import { createElement, render, Fragment } from "preact";
 import { act } from "preact/test-utils";
 import {
@@ -154,6 +154,38 @@ describe("useModel", () => {
 
 		act(() => render(null, scratch));
 		expect(disposeSpy).toHaveBeenCalledTimes(1);
+	});
+
+	it("stops model effects on unmount", () => {
+		const seen: number[] = [];
+		const cleanup = vi.fn();
+		const CountModel = createModel(() => {
+			const count = signal(0);
+			effect(() => {
+				seen.push(count.value);
+				return cleanup;
+			});
+			return { count };
+		});
+
+		let model!: InstanceType<typeof CountModel>;
+		function Counter() {
+			model = useModel(CountModel);
+			return <div>{model.count}</div>;
+		}
+
+		act(() => render(<Counter />, scratch));
+		act(() => {
+			model.count.value = 1;
+		});
+		expect(seen).toEqual([0, 1]);
+
+		act(() => render(null, scratch));
+		act(() => {
+			model.count.value = 2;
+		});
+		expect(seen).toEqual([0, 1]);
+		expect(cleanup).toHaveBeenCalledTimes(2);
 	});
 
 	it("ignores changing the factory function between renders", () => {

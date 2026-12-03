@@ -812,6 +812,7 @@ function cleanupEffect(effect: Effect) {
 		try {
 			cleanup();
 		} catch (err) {
+			effect._fn = undefined;
 			effect._flags &= ~RUNNING;
 			effect._flags |= DISPOSED;
 			disposeEffect(effect);
@@ -831,7 +832,6 @@ function disposeEffect(effect: Effect) {
 	) {
 		node._source._unsubscribe(node);
 	}
-	effect._fn = undefined;
 	effect._sources = undefined;
 
 	cleanupEffect(effect);
@@ -946,6 +946,7 @@ Effect.prototype._notify = function () {
 };
 
 Effect.prototype._dispose = function () {
+	this._fn = undefined;
 	this._flags |= DISPOSED;
 
 	if (!(this._flags & RUNNING)) {
@@ -1143,14 +1144,25 @@ function createModel<TModel, TFactoryArgs extends any[] = []>(
 
 		wrapInAction(model, []);
 
-		model[Symbol.dispose] = action(function disposeModel() {
-			if (modelEffects) {
-				for (let i = 0; i < modelEffects.length; i++) {
-					modelEffects[i].dispose();
+		model[Symbol.dispose] = action(function disposeModel(
+			sentinel?: unknown,
+			resume?: number
+		) {
+			const effects = modelEffects;
+			if (sentinel !== model) modelEffects = undefined;
+			if (effects) {
+				for (let i = 0; i < effects.length; i++) {
+					const e = effects[i];
+					if (sentinel !== model) {
+						e.dispose();
+					} else if (resume) {
+						if (e._fn && e._flags & DISPOSED) e._callback();
+					} else {
+						e._flags |= DISPOSED;
+						if (!(e._flags & RUNNING)) disposeEffect(e);
+					}
 				}
 			}
-
-			modelEffects = undefined;
 		});
 
 		return model;

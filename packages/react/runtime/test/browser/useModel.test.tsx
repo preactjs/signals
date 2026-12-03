@@ -1,5 +1,5 @@
-import { createElement, Fragment } from "react";
-import { signal, createModel } from "@preact/signals-core";
+import { createElement, Fragment, StrictMode } from "react";
+import { signal, effect, createModel } from "@preact/signals-core";
 import { useModel } from "@preact/signals-react/runtime";
 import {
 	act,
@@ -174,6 +174,39 @@ describe("useModel", () => {
 
 		await act(() => root.unmount());
 		expect(disposeSpy).toHaveBeenCalledTimes(1);
+	});
+
+	it("resumes model effects after StrictMode effect replay", async () => {
+		const seen: number[] = [];
+		const CountModel = createModel(() => {
+			const count = signal(0);
+			effect(() => {
+				seen.push(count.value);
+			});
+			return { count };
+		});
+
+		let model!: InstanceType<typeof CountModel>;
+		function Counter() {
+			model = useModel(CountModel);
+			return <div>{model.count}</div>;
+		}
+
+		await render(
+			<StrictMode>
+				<Counter />
+			</StrictMode>
+		);
+
+		seen.length = 0;
+		await act(() => {
+			model.count.value = 1;
+		});
+		expect(seen).toEqual([1]);
+
+		await act(() => root.unmount());
+		model.count.value = 2;
+		expect(seen).toEqual([1]);
 	});
 
 	it("ignores changing the factory function between renders", async () => {
