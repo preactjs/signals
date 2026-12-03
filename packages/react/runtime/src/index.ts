@@ -215,6 +215,9 @@ function createEffectStore(
 	let lastRender = 0;
 	let pendingRender = 0;
 	let committedRender = 0;
+	// Whether React unsubscribed from this store, which disposes
+	// `committedEffect`. See `subscribe`.
+	let disconnected = false;
 
 	const onSignalChange = function (this: Effect) {
 		// A swapped out effect can still be queued in the current batch.
@@ -248,6 +251,13 @@ function createEffectStore(
 		},
 		subscribe(onStoreChange) {
 			onChangeNotifyReact = onStoreChange;
+			if (disconnected) {
+				// React reconnects effects without rendering, e.g. when revealing an
+				// <Activity> or in StrictMode. The committed dependencies were
+				// disposed on disconnect, so render again to subscribe to them.
+				disconnected = false;
+				onSignalChange.call(committedEffect);
+			}
 
 			return function () {
 				/**
@@ -262,6 +272,7 @@ function createEffectStore(
 				 */
 				version = (version + 1) | 0;
 				onChangeNotifyReact = undefined;
+				disconnected = true;
 				pendingRender = 0;
 				committedEffect._dispose();
 				// Never subscribed, but disposing drops its dependency list. It's

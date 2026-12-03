@@ -720,6 +720,23 @@ Computed.prototype._subscribe = function (node) {
 			// changed a source that wasn't subscribed yet.
 			this._flags |= OUTDATED;
 		}
+
+		// A `watched` callback may also have re-evaluated the subscriber, which
+		// then dropped this computed (marking the node with -1). Its unsubscribe
+		// was a no-op as the node wasn't linked yet, so don't link it now.
+		if (node._version === -1) {
+			if (this._targets === undefined) {
+				this._flags &= ~TRACKING;
+				for (
+					let node = this._sources;
+					node !== undefined;
+					node = node._nextSource
+				) {
+					node._source._unsubscribe(node);
+				}
+			}
+			return;
+		}
 	}
 	Signal.prototype._subscribe.call(this, node);
 };

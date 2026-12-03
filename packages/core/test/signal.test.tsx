@@ -283,6 +283,29 @@ describe("signal", () => {
 			dispose();
 		});
 
+		it("should not link a computed its subscriber dropped while subscribing", () => {
+			const unwatched = vi.fn();
+			const t = signal(true);
+			const x = signal(0, {
+				watched() {
+					t.value = false;
+					c.peek();
+				},
+				unwatched,
+			});
+			const d = computed(() => x.value);
+			const c = computed(() => (t.value ? d.value : -1));
+			// Evaluate without subscribing, like a React render.
+			expect(c.value).to.equal(0);
+			const dispose = effect(() => {
+				c.value;
+			});
+			expect(c.peek()).to.equal(-1);
+			dispose();
+			expect((d as any)._targets).to.equal(undefined);
+			expect(unwatched).toHaveBeenCalledOnce();
+		});
+
 		it("should subscribe every source when watched reorders a computed's sources", () => {
 			const reverse = signal(false);
 			const later = signal(2);
