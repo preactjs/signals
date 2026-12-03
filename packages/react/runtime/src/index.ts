@@ -2,6 +2,8 @@ import {
 	signal,
 	computed,
 	effect,
+	untracked,
+	Effect as CoreEffect,
 	asyncComputed,
 	type AsyncComputedFn,
 	type AsyncComputedSignal,
@@ -60,6 +62,7 @@ interface Effect {
 	_sources: SourceNode | undefined;
 	_flags: number;
 	_debugCallback?: () => void;
+	_debugIdentity?: Effect;
 	_start(): () => void;
 	_callback(): void;
 	_dispose(): void;
@@ -114,12 +117,15 @@ export interface EffectStore {
 	readonly effect: Effect;
 	subscribe(onStoreChange: () => void): () => void;
 	getSnapshot(): number;
-	/** startEffect - begin tracking signals used in this component */
-	_start(): void;
+	/**
+	 * startEffect - begin tracking signals used in this component. Returns an id
+	 * for this render, or 0 if the signals are tracked by an outer store.
+	 */
+	_start(): number;
 	/** finishEffect - stop tracking the signals used in this component */
 	f(): void;
-	/** commit - subscribe to the signals used by the last committed render */
-	_commit(): void;
+	/** commit - subscribe to the signals used by the render with this id */
+	_commit(render: number): void;
 	[symDispose](): void;
 }
 
@@ -148,17 +154,19 @@ function finishComponentEffect(
 	}
 }
 
-function createRenderEffect(
+function createStoreEffect(
 	componentName: string | undefined,
-	onSignalChange: () => void
+	onSignalChange: (this: Effect) => void
 ): Effect {
-	let instance!: Effect;
-	effect(
-		function (this: Effect) {
-			instance = this;
-		},
-		{ name: componentName || "Component" }
+	// Create it untracked so a surrounding `createModel` doesn't take ownership
+	// of it. It's never run: React renders drive `_start` directly.
+	const instance = untracked(
+		() =>
+			new CoreEffect(noop, {
+				name: componentName || "Component",
+			}) as unknown as Effect
 	);
+	// Record dependencies without subscribing to them, see `_commit`.
 	instance._flags &= ~TRACKING;
 	instance._callback = onSignalChange;
 	return instance;
@@ -202,28 +210,36 @@ function createEffectStore(
 	let endEffect: (() => void) | undefined;
 	let version = 0;
 	let onChangeNotifyReact: (() => void) | undefined;
-	// Whether `renderEffect` holds dependencies of a render that hasn't been
-	// committed yet.
-	let hasPendingRender = false;
+	// Render ids: the last one handed out, the one whose dependencies
+	// `renderEffect` currently holds, and the one that was last committed.
+	let lastRender = 0;
+	let pendingRender = 0;
+	let committedRender = 0;
 
-	const onSignalChange = function () {
+	const onSignalChange = function (this: Effect) {
+		// A swapped out effect can still be queued in the current batch.
+		if (this !== committedEffect) return;
 		version = (version + 1) | 0;
-		if (DEVTOOLS_ENABLED) {
-			committedEffect._debugCallback?.call(committedEffect);
-		}
+		if (DEVTOOLS_ENABLED) this._debugCallback?.();
 		if (onChangeNotifyReact) onChangeNotifyReact();
 	};
 
-	// Like React's current/alternate fibers, we keep two effects per store:
+	// Like React's current/alternate fibers, every store has two effects:
 	//
-	// - `renderEffect` records the signals read during render. Its TRACKING flag
-	//   is cleared, so recording a dependency never subscribes to it. A render
-	//   that React discards (e.g. suspending during mount, an interrupted
-	//   transition) therefore leaves nothing behind to clean up.
+	// - `renderEffect` records the signals read during render, without
+	//   subscribing to them. A render that React discards (suspending during
+	//   mount, an interrupted transition, ...) therefore leaves nothing behind.
 	// - `committedEffect` is subscribed to the signals read by the last
-	//   committed render. `_commit` swaps the two after a commit.
-	let renderEffect = createRenderEffect(componentName, onSignalChange);
-	let committedEffect = createRenderEffect(componentName, onSignalChange);
+	//   committed render. `_commit` swaps the two once React commits a render.
+	let renderEffect = createStoreEffect(componentName, onSignalChange);
+	let committedEffect = createStoreEffect(componentName, onSignalChange);
+	// Report both effects to devtools as a single component.
+	if (DEVTOOLS_ENABLED) renderEffect._debugIdentity = committedEffect;
+
+	function startRender(prevStore: EffectStore | undefined) {
+		endEffect = startComponentEffect(prevStore, store, renderEffect);
+		return (pendingRender = lastRender = (lastRender + 1) | 0 || 1);
+	}
 
 	const store: EffectStore = {
 		_usage,
@@ -246,18 +262,47 @@ function createEffectStore(
 				 */
 				version = (version + 1) | 0;
 				onChangeNotifyReact = undefined;
+				pendingRender = 0;
 				committedEffect._dispose();
-				// Never subscribed, but disposing drops its dependency list and lets
-				// devtools know it's gone. It's restarted if the component re-renders.
+				// Never subscribed, but disposing drops its dependency list. It's
+				// restarted if the component renders again.
 				renderEffect._dispose();
 			};
 		},
-		_commit() {
-			// Skip if nothing was rendered since the last commit (e.g. StrictMode
-			// re-running effects) or if the render effect is still open (unmanaged
-			// usage that hasn't been closed yet).
-			if (!hasPendingRender || endEffect !== undefined) return;
-			hasPendingRender = false;
+		_commit(render) {
+			// 0: the signals were tracked by an outer store. An open effect means
+			// an unmanaged render wasn't closed yet; leave it for the next commit.
+			if (render === 0 || endEffect !== undefined) return;
+
+			if (render !== pendingRender) {
+				// React re-runs layout effects without rendering, e.g. when a
+				// Suspense boundary reveals its content again. Keep the committed
+				// subscriptions, `renderEffect` may hold a render React discarded.
+				// If this render's dependencies were overwritten before they were
+				// ever subscribed, render again to pick them up.
+				if (render !== committedRender) {
+					onSignalChange.call(committedEffect);
+				}
+				return;
+			}
+			pendingRender = 0;
+			committedRender = render;
+
+			// Fast path: the render read the same signals in the same order as the
+			// committed one, which is already subscribed to them and would have
+			// been notified of any change since. Only carry over the versions.
+			let next = renderEffect._sources;
+			let prev = committedEffect._sources;
+			while (
+				next !== undefined &&
+				prev !== undefined &&
+				next._source === prev._source
+			) {
+				prev._version = next._version;
+				next = next._nextSource;
+				prev = prev._nextSource;
+			}
+			if (next === undefined && prev === undefined) return;
 
 			const prevEffect = committedEffect;
 			committedEffect = renderEffect;
@@ -266,8 +311,7 @@ function createEffectStore(
 			let changed = false;
 			try {
 				// Subscribe to the new dependencies before unsubscribing from the old
-				// ones, so signals used by both renders don't go through an
-				// unwatched -> watched cycle.
+				// ones, so signals used by both renders aren't unwatched in between.
 				for (
 					let node = committedEffect._sources;
 					node !== undefined;
@@ -288,7 +332,7 @@ function createEffectStore(
 			} finally {
 				unsubscribeSources(prevEffect);
 			}
-			if (changed) onSignalChange();
+			if (changed) onSignalChange.call(committedEffect);
 		},
 		getSnapshot() {
 			return version;
@@ -365,9 +409,7 @@ function createEffectStore(
 			// - 2 -> 2: capture & restore (e.g. nested hook calls)
 
 			if (currentStore == undefined) {
-				endEffect = startComponentEffect(undefined, this, renderEffect);
-				hasPendingRender = true;
-				return;
+				return startRender(undefined);
 			}
 
 			const prevUsage = currentStore._usage;
@@ -379,17 +421,16 @@ function createEffectStore(
 			) {
 				// finish previous effect
 				currentStore.f();
-				endEffect = startComponentEffect(undefined, this, renderEffect);
-				hasPendingRender = true;
+				return startRender(undefined);
 			} else if (
 				(prevUsage == MANAGED_COMPONENT && thisUsage == UNMANAGED) || // 1 -> 0
 				(prevUsage == MANAGED_HOOK && thisUsage == UNMANAGED) // 2 -> 0
 			) {
 				// Do nothing since it'll be captured by current effect store
+				return 0;
 			} else {
 				// nested scenarios, so capture and restore the previous effect store
-				endEffect = startComponentEffect(currentStore, this, renderEffect);
-				hasPendingRender = true;
+				return startRender(currentStore);
 			}
 		},
 		f() {
@@ -425,7 +466,9 @@ function createEmptyEffectStore(): EffectStore {
 		getSnapshot() {
 			return 0;
 		},
-		_start() {},
+		_start() {
+			return 0;
+		},
 		f() {},
 		_commit() {},
 		[symDispose]() {},
@@ -471,14 +514,13 @@ export function _useSignalsImplementation(
 
 	const store = storeRef.current;
 	useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-	store._start();
-	// note: _usage is a constant here, so conditional is okay
-	if (_usage === UNMANAGED) useIsomorphicLayoutEffect(cleanupTrailingStore);
+	const render = store._start();
 
-	// Subscribe to the signals used by this render once React commits it. Must
-	// come after `cleanupTrailingStore` so an unmanaged effect is closed first.
 	useIsomorphicLayoutEffect(() => {
-		store._commit();
+		// Close an unmanaged effect before committing it.
+		if (_usage === UNMANAGED) cleanupTrailingStore();
+		// Subscribe to the signals used by this render now that React committed it.
+		store._commit(render);
 	});
 
 	return store;

@@ -203,24 +203,20 @@ describe("commit-time subscriptions", () => {
 		const never = new Promise<void>(() => {});
 
 		/** @noUseSignals */
-		function Reader() {
+		function Reader(): JSX.Element {
 			const store = useSignals(1);
 			try {
-				return <p>{c.value}</p>;
+				void c.value;
+				throw never;
 			} finally {
 				store.f();
 			}
-		}
-
-		function Thrower(): JSX.Element {
-			throw never;
 		}
 
 		await act(() =>
 			root.render(
 				<Suspense fallback={<span>loading</span>}>
 					<Reader />
-					<Thrower />
 				</Suspense>
 			)
 		);

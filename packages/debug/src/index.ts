@@ -160,11 +160,12 @@ Computed.prototype._refresh = function () {
 
 const originalComputedUnsubscribe = Computed.prototype._unsubscribe;
 Computed.prototype._unsubscribe = function (node: Node) {
+	const wasSubscribed = isSubscribed(this, node);
 	const result = originalComputedUnsubscribe.call(this, node);
 
 	// When a computed signal loses all subscribers, it unsubscribes from its sources
 	// Check if this computed is now completely disconnected (no targets)
-	if (this._targets === undefined) {
+	if (wasSubscribed && this._targets === undefined) {
 		// Notify devtools that this computed is disposed (no more subscribers)
 		if (
 			debugEnabled &&
@@ -305,12 +306,14 @@ Effect.prototype._debugCallback = function (this: Effect) {
 	if ("_sources" in this) {
 		const baseSignal = bubbleUpToBaseSignal(this as any);
 		if (baseSignal) {
+			// A React component alternates between two effects; report them as one.
+			const identity = this._debugIdentity || this;
 			// Track dependency
-			trackDependency(this, baseSignal.signal);
+			trackDependency(identity, baseSignal.signal);
 
 			const updateInfoList = updateInfoMap.get(baseSignal.signal) || [];
 			updateInfoList.push({
-				signal: this,
+				signal: identity,
 				timestamp: Date.now(),
 				depth: baseSignal.depth,
 				type: "component",
@@ -355,6 +358,8 @@ Effect.prototype._dispose = function (this: Effect) {
 	// Notify devtools that this effect is being disposed
 	if (
 		debugEnabled &&
+		// The other half of a component reported under `_debugIdentity`.
+		this._debugIdentity === undefined &&
 		!internalEffects.has(this) &&
 		typeof window !== "undefined" &&
 		(window as any).__PREACT_SIGNALS_DEVTOOLS__

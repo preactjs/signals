@@ -224,6 +224,53 @@ describe("signal", () => {
 			expect(unwatched).toHaveBeenCalledOnce();
 			expect(calls).to.deep.equal([1, 2]);
 		});
+
+		it("should keep a computed fresh when watched re-evaluates it while subscribing", () => {
+			const later = signal(0);
+			const first = signal(1, {
+				watched() {
+					// Re-evaluates `total` before `later` is subscribed, then changes it.
+					total.peek();
+					later.value = 2;
+				},
+			});
+			const total = computed(() => first.value + later.value);
+			total.peek();
+
+			const values: number[] = [];
+			const dispose = effect(() => {
+				values.push(total.value);
+			});
+			expect(total.peek()).to.equal(3);
+
+			later.value = 3;
+			expect(values[values.length - 1]).to.equal(4);
+			dispose();
+		});
+
+		it("should subscribe every source when watched reorders a computed's sources", () => {
+			const reverse = signal(false);
+			const later = signal(2);
+			const first = signal(1, {
+				watched() {
+					reverse.value = true;
+					total.peek();
+				},
+			});
+			const total = computed(() =>
+				reverse.value ? later.value + first.value : first.value + later.value
+			);
+			total.peek();
+
+			const values: number[] = [];
+			const dispose = effect(() => {
+				values.push(total.value);
+			});
+
+			later.value = 5;
+			expect(values[values.length - 1]).to.equal(6);
+			dispose();
+		});
 	});
 
 	it("signals should be identified with a symbol", () => {

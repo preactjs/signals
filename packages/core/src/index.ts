@@ -701,14 +701,20 @@ Computed.prototype._subscribe = function (node) {
 		this._flags |= OUTDATED | TRACKING;
 
 		// A computed signal subscribes lazily to its dependencies when it
-		// gets its first subscriber.
-		for (
-			let node = this._sources;
-			node !== undefined;
-			node = node._nextSource
-		) {
+		// gets its first subscriber. Subscribing can run a `watched` callback
+		// that re-evaluates this computed, which reorders its sources: start over
+		// so no source is skipped. Subscribing again is a no-op.
+		for (let node = this._sources; node !== undefined; ) {
+			const globalVersion = this._globalVersion;
 			node._source._subscribe(node);
+			node =
+				globalVersion === this._globalVersion
+					? node._nextSource
+					: this._sources;
 		}
+		// A `watched` callback may also have re-evaluated this computed and then
+		// changed a source that wasn't subscribed yet.
+		this._flags |= OUTDATED;
 	}
 	Signal.prototype._subscribe.call(this, node);
 };
@@ -878,6 +884,8 @@ declare class Effect {
 	_nextBatchedEffect?: Effect;
 	_flags: number;
 	_debugCallback?: () => void;
+	/** Effect that devtools should report this effect as. */
+	_debugIdentity?: Effect;
 	name?: string;
 
 	constructor(fn: EffectFn, options?: EffectOptions);
