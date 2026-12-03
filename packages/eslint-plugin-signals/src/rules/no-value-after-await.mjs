@@ -140,8 +140,21 @@ const rule = {
 			ForOfStatement(node) {
 				// The iterable of a `for await` is evaluated before its first await.
 				const scope = currentScope();
+				// An earlier for-await in this function has already suspended.
+				if (scope?.forAwaitIterable) {
+					scope.hasSeenAwait = true;
+					scope.forAwaitIterable = null;
+				}
 				if (node.await && scope?.isAsync && !scope.hasSeenAwait) {
 					scope.forAwaitIterable = node.right;
+				}
+			},
+
+			"ForOfStatement:exit"(node) {
+				const scope = currentScope();
+				if (node.await && scope?.isAsync) {
+					scope.hasSeenAwait = true;
+					scope.forAwaitIterable = null;
 				}
 			},
 

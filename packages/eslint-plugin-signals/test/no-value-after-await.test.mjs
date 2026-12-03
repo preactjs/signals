@@ -169,6 +169,27 @@ describe("no-value-after-await", () => {
 					       }`,
 					errors: [{ messageId: "valueAfterAwait", line: 5 }],
 				},
+				// Read in the iterable of a later for-await loop
+				{
+					code: `import { signal } from "@preact/signals-core";
+					       const url = signal("/api");
+					       async function run() {
+					         for await (const a of source()) use(a);
+					         for await (const b of stream(url.value)) use(b);
+					       }`,
+					errors: [{ messageId: "valueAfterAwait", line: 5 }],
+				},
+				// Read in the iterable of a nested for-await loop
+				{
+					code: `import { signal } from "@preact/signals-core";
+					       const url = signal("/api");
+					       async function run() {
+					         for await (const a of source()) {
+					           for await (const b of stream(url.value)) use(b);
+					         }
+					       }`,
+					errors: [{ messageId: "valueAfterAwait", line: 5 }],
+				},
 				// Inside async effect callback
 				{
 					code: `import { signal, effect } from "@preact/signals-core";
