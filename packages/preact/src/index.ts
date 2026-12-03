@@ -418,8 +418,9 @@ hook(OptionsTypes.UNMOUNT, (old, vnode: VNode) => {
 			const models = component._models;
 			if (models) {
 				component._models = undefined;
-				for (let i = 0; i < models.length; i++) {
-					models[i][Symbol.dispose]?.();
+				let model;
+				while ((model = models.pop())) {
+					if (model[Symbol.dispose]) model[Symbol.dispose]!();
 				}
 			}
 		}
