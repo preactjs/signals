@@ -195,10 +195,9 @@ describe("subscription lifecycle", () => {
 			);
 		});
 		await act(() => setSuspended(true));
-		expect(store._subscribers.length).to.be.greaterThan(0);
+		expect(getTargets(tracked)).to.equal(undefined);
 
 		await act(() => root.unmount());
-		expect(store._subscribers).to.have.length(0);
 		expect(getTargets(tracked)).to.equal(undefined);
 	});
 
@@ -288,47 +287,32 @@ describe("subscription lifecycle", () => {
 		expect(getTargets(tracked)).to.equal(undefined);
 	});
 
-	it("restores the prototype when starting an effect throws", async () => {
-		let store!: EffectStore;
-		let rerender!: () => void;
-		let subscribeSeenByFallback: typeof Signal.prototype._subscribe | undefined;
+	it("never patches Signal.prototype._subscribe while rendering", async () => {
+		const tracked = signal(0);
+		const seen: Array<typeof Signal.prototype._subscribe> = [];
 
 		/** @noUseSignals */
 		function App() {
-			const [, setVersion] = useState(0);
-			rerender = () => setVersion(version => version + 1);
-			store = useSignals(1);
+			const store = useSignals(1);
 			try {
-				return <p>ready</p>;
+				seen.push(Signal.prototype._subscribe);
+				return <p>{tracked.value}</p>;
 			} finally {
 				store.f();
 			}
 		}
 
 		await act(() => {
-			root.render(
-				<ErrorBoundary
-					onFallback={() => {
-						subscribeSeenByFallback = Signal.prototype._subscribe;
-					}}
-				>
-					<App />
-				</ErrorBoundary>
-			);
+			root.render(<App />);
+		});
+		await act(() => {
+			tracked.value = 1;
 		});
 
-		const originalStart = store.effect._start;
-		store.effect._start = () => {
-			throw new Error("start failed");
-		};
-		try {
-			await act(() => rerender());
-		} finally {
-			store.effect._start = originalStart;
+		expect(scratch.textContent).to.equal("1");
+		expect(seen.length).to.be.greaterThan(0);
+		for (const subscribe of seen) {
+			expect(subscribe).to.equal(originalSubscribe);
 		}
-
-		expect(scratch.innerHTML).to.equal("<span>error</span>");
-		expect(subscribeSeenByFallback).to.equal(originalSubscribe);
-		expect(Signal.prototype._subscribe).to.equal(originalSubscribe);
 	});
 });

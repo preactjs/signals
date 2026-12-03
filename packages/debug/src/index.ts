@@ -49,8 +49,15 @@ function trackDependency(target: Signal | Effect, source: Signal | Effect) {
 const originalSubscribe = Signal.prototype._subscribe;
 const originalUnsubscribe = Signal.prototype._unsubscribe;
 // Track subscriptions for statistics
+// `_subscribe` and `_unsubscribe` are no-ops for nodes that are already
+// subscribed / not subscribed, so only count actual changes.
+function isSubscribed(signal: Signal, node: Node) {
+	return signal._targets === node || node._prevTarget !== undefined;
+}
+
 Signal.prototype._subscribe = function (node: Node) {
-	if (initializing) return originalSubscribe.call(this, node);
+	if (initializing || isSubscribed(this, node))
+		return originalSubscribe.call(this, node);
 
 	const tracker = trackers.get(this) || 0;
 	trackers.set(this, tracker + 1);
@@ -155,7 +162,7 @@ Computed.prototype._unsubscribe = function (node: Node) {
 
 Signal.prototype._unsubscribe = function (node: Node) {
 	const tracker = trackers.get(this) || 0;
-	if (tracker > 0) {
+	if (tracker > 0 && isSubscribed(this, node)) {
 		trackers.set(this, tracker - 1);
 
 		if (tracker === 1) {
