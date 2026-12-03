@@ -555,15 +555,20 @@ export function useModel<TModel>(
 
 	const [inst] = useState(() => (factory as InternalFactory)());
 	const paused = useRef(false);
-	// A layout effect resumes before paint, so effect-derived state that went
-	// stale while paused is not shown.
-	useIsomorphicLayoutEffect(() => {
+	const resume = () => {
 		const d = inst[Symbol.dispose] as (s?: unknown, r?: number) => void;
-		if (!d) return;
-		if (paused.current) {
+		if (paused.current && d) {
 			paused.current = false;
 			d(inst, 1);
 		}
+	};
+	// Resume before paint, but pause in passive cleanup so React Suspense
+	// fallbacks do not tear down models while passive effects stay mounted.
+	useIsomorphicLayoutEffect(resume, [inst]);
+	useEffect(() => {
+		resume();
+		const d = inst[Symbol.dispose] as (s?: unknown, r?: number) => void;
+		if (!d) return;
 		return () => {
 			paused.current = true;
 			d(inst, 0);
