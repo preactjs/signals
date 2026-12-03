@@ -27,9 +27,8 @@ function defer() {
 
 const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
-// Preact 11.0.1+ keeps the hook state of a mounted component that suspends
-// again, older versions recreate it. These tests hold for both: whatever
-// instance the component renders with has to be live.
+// Preact 11.0.1+ keeps hook state across the suspension, older versions
+// recreate it. These tests hold for both.
 describe("hooks in a component that suspends again", () => {
 	let scratch: HTMLDivElement;
 	let suspender: ReturnType<typeof signal<Promise<void> | undefined>>;
@@ -110,7 +109,6 @@ describe("hooks in a component that suspends again", () => {
 			model.count.value = 5;
 		});
 		expect(scratch.textContent).to.equal("10");
-		// Only instances the component no longer renders with are disposed.
 		expect(stats.disposed).to.equal(stats.created - 1);
 
 		await act(async () => {

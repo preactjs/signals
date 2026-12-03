@@ -93,13 +93,9 @@ function setCurrentUpdater(updater?: Effect) {
 }
 
 /**
- * Make a component the owner of something its hooks memoized, and return the
- * cleanup for the effect this is called from.
- *
- * Since Preact 11.0.1 a parked Suspense tree cleans up its effects and runs
- * them again on reveal while memoized hook state survives. An effect cleanup
- * that disposes would leave the component using a disposed instance, so the
- * unmount hook disposes instead.
+ * Preact 11.0.1+ cleans up the effects of a parked Suspense tree but keeps its
+ * memoized hook state, so what a hook memoizes is disposed on unmount rather
+ * than in an effect cleanup. Returns the cleanup for the calling effect.
  */
 function own(component: AugmentedComponent | undefined, dispose: () => void) {
 	if (!component) return dispose;
@@ -109,8 +105,7 @@ function own(component: AugmentedComponent | undefined, dispose: () => void) {
 	if (owned.indexOf(dispose) < 0) owned.push(dispose);
 
 	return () => {
-		// Older versions throw the hook state of a parked tree away right after
-		// this cleanup and never unmount it. Hot reloading can reset it too.
+		// Preact 10 discards the hook state of a parked tree without unmounting it.
 		queueMicrotask(() => {
 			const owned = component._owned;
 			const index = owned ? owned.indexOf(dispose) : -1;
@@ -610,8 +605,6 @@ export function useAsyncComputed<T>(
 
 		const disown = own(owner, owned.dispose);
 		activation.value = true;
-		// A parked Suspense tree runs this effect again on reveal, so only pause
-		// here. The owner disposes the instance.
 		return () => {
 			activation.value = false;
 			disown();

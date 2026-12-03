@@ -29,11 +29,10 @@ export interface AugmentedComponent extends Component<any, any> {
 	// Preact 10.26 and onwards
 	__f?: boolean;
 	__v: VNode;
-	/** Hook state */
+	// Hook state
 	__H?: object;
 	_updater?: Effect;
 	_updateFlags: number;
-	/** Disposers for what this component's hooks own */
 	_owned?: Array<() => void>;
 }
 
