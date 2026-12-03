@@ -4,4 +4,4 @@
 "@preact/signals-react": patch
 ---
 
-Pause and resume model effects across effect cleanup and replay in `useModel` (Preact 11 Suspense, React `<Activity>`, and `<StrictMode>`).
+Pause and resume model effects and callback-created `useAsyncComputed` instances across effect cleanup and replay (Preact 11 Suspense, React `<Activity>`, and `<StrictMode>`), keeping paused model `asyncComputed`s pending and resuming `useModel` before paint.

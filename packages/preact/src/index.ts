@@ -536,10 +536,6 @@ export function useAsyncComputed<T>(
 		() => (typeof source === "function" ? signal(false) : undefined),
 		[]
 	);
-	const idle = useMemo(
-		() => (activation ? new Promise<never>(() => {}) : undefined),
-		[]
-	);
 	const owned = useMemo(
 		() =>
 			activation
@@ -547,7 +543,7 @@ export function useAsyncComputed<T>(
 						() =>
 							activation.value
 								? ($compute.current as AsyncComputedFn<T>)()
-								: (idle as Promise<never>),
+								: new Promise<never>(() => {}),
 						options
 					)
 				: undefined,
