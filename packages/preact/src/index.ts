@@ -415,6 +415,13 @@ hook(OptionsTypes.UNMOUNT, (old, vnode: VNode) => {
 				component._updater = undefined;
 				updater._dispose();
 			}
+			const models = component._models;
+			if (models) {
+				component._models = undefined;
+				for (let i = 0; i < models.length; i++) {
+					models[i][Symbol.dispose]?.();
+				}
+			}
 		}
 	}
 	old(vnode);
@@ -660,7 +667,12 @@ export function useModel<TModel>(
 		| InternalModelConstructor<TModel, []>
 		| (() => Model<TModel>);
 
-	const inst = useMemo(() => (factory as InternalFactory)(), []);
+	const owner = currentComponent;
+	const inst = useMemo(() => {
+		const model = (factory as InternalFactory)();
+		if (owner) (owner._models || (owner._models = [])).push(model);
+		return model;
+	}, []);
 	const paused = useRef(false);
 	// A layout effect resumes before paint, so effect-derived state that went
 	// stale while paused is not shown.
@@ -672,6 +684,7 @@ export function useModel<TModel>(
 			d(inst, 1);
 		}
 		return () => {
+			if (owner && owner._updateFlags & IS_UNMOUNTED) return;
 			paused.current = true;
 			d(inst, 0);
 		};

@@ -31,6 +31,7 @@ export interface AugmentedComponent extends Component<any, any> {
 	__v: VNode;
 	_updater?: Effect;
 	_updateFlags: number;
+	_models?: Array<{ [Symbol.dispose]?: () => void }>;
 }
 
 export interface VNode<P = any> extends preact.VNode<P> {

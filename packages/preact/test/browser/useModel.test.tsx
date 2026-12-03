@@ -1,4 +1,10 @@
-import { createModel, effect, signal, useModel } from "@preact/signals";
+import {
+	asyncComputed,
+	createModel,
+	effect,
+	signal,
+	useModel,
+} from "@preact/signals";
 import { createElement, render, Fragment } from "preact";
 import { act } from "preact/test-utils";
 import {
@@ -186,6 +192,46 @@ describe("useModel", () => {
 		});
 		expect(seen).toEqual([0, 1]);
 		expect(cleanup).toHaveBeenCalledTimes(2);
+	});
+
+	it("terminally disposes model effects and pending asyncComputed on unmount", async () => {
+		let resolve!: (value: string) => void;
+		const promise = new Promise<string>(r => {
+			resolve = r;
+		});
+		const seen: number[] = [];
+		const TestModel = createModel(() => {
+			const count = signal(0);
+			effect(() => {
+				seen.push(count.value);
+			});
+			return {
+				count,
+				data: asyncComputed(() => promise),
+			};
+		});
+
+		let model!: InstanceType<typeof TestModel>;
+		function App() {
+			model = useModel(TestModel);
+			return <div>{model.count}</div>;
+		}
+
+		act(() => render(<App />, scratch));
+		const settlement = model.data.settlement;
+		expect(model.data.pending.value).toBe(true);
+
+		act(() => render(null, scratch));
+		await settlement;
+		expect(model.data.pending.value).toBe(false);
+
+		(model[Symbol.dispose] as (s?: unknown, r?: number) => void)(model, 1);
+		model.count.value = 1;
+		expect(seen).toEqual([0]);
+
+		resolve("late");
+		await Promise.resolve();
+		expect(model.data.value).toBe(undefined);
 	});
 
 	it("ignores changing the factory function between renders", () => {
