@@ -1,5 +1,14 @@
 # preact-signals-devtools
 
+## 1.1.27
+
+### Patch Changes
+
+- Updated dependencies [[`0b507e0`](https://github.com/preactjs/signals/commit/0b507e05c779f629a2da5eb315ef06b96371c56a), [`e7d97da`](https://github.com/preactjs/signals/commit/e7d97daf40f6a24ad2190b2c89146ba9f3280ba8), [`3d9ed94`](https://github.com/preactjs/signals/commit/3d9ed94be3c4c49d336d7151bc265bd60708e3ab), [`d0dea06`](https://github.com/preactjs/signals/commit/d0dea06b14ecf029b7dec5d60df32812aea92786), [`0cfdf81`](https://github.com/preactjs/signals/commit/0cfdf810d54a23483554f0eacb55a9ca6c5f7570)]:
+  - @preact/signals@2.12.0
+  - @preact/signals-devtools-ui@0.5.1
+  - @preact/signals-core@1.15.0
+
 ## 1.1.26
 
 ### Patch Changes

@@ -24,7 +24,7 @@ import noUselessComputed from "./rules/no-useless-computed.mjs";
 const plugin = {
 	meta: {
 		name: "@preact/eslint-plugin-signals",
-		version: "0.3.0",
+		version: "0.3.1",
 	},
 	rules: {
 		"no-signal-write-in-computed": noSignalWriteInComputed,

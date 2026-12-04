@@ -1,5 +1,17 @@
 # @preact/signals-core
 
+## 1.15.0
+
+### Minor Changes
+
+- [#686](https://github.com/preactjs/signals/pull/686) [`d0dea06`](https://github.com/preactjs/signals/commit/d0dea06b14ecf029b7dec5d60df32812aea92786) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Add experimental async computed signals with model ownership and Preact and React hooks.
+
+### Patch Changes
+
+- [#1000](https://github.com/preactjs/signals/pull/1000) [`3d9ed94`](https://github.com/preactjs/signals/commit/3d9ed94be3c4c49d336d7151bc265bd60708e3ab) Thanks [@peterolkhov](https://github.com/peterolkhov)! - Preserve the current async computed settlement promise when a result consumer starts another run.
+
+- [#1010](https://github.com/preactjs/signals/pull/1010) [`0cfdf81`](https://github.com/preactjs/signals/commit/0cfdf810d54a23483554f0eacb55a9ca6c5f7570) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Pause and resume model effects and callback-created `useAsyncComputed` instances across effect cleanup and replay (Preact 11 Suspense, React `<Activity>`, and `<StrictMode>`), keeping paused model `asyncComputed`s pending and resuming `useModel` before paint.
+
 ## 1.14.5
 
 ### Patch Changes
