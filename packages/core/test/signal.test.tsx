@@ -3649,4 +3649,122 @@ describe("createModel", () => {
 		expect(effectRunCount).to.equal(2);
 		dispose();
 	});
+
+	it("pauses and resumes model effects without losing state", () => {
+		const seen: number[] = [];
+		const cleanup = vi.fn();
+
+		const CountModel = createModel(() => {
+			const count = signal(0);
+			effect(() => {
+				seen.push(count.value);
+				return cleanup;
+			});
+			return { count };
+		});
+
+		const model = new CountModel();
+		const dispose = model[Symbol.dispose] as (s?: unknown, r?: number) => void;
+		expect(seen).to.deep.equal([0]);
+
+		dispose(model, 0);
+		expect(cleanup).toHaveBeenCalledTimes(1);
+
+		model.count.value = 1;
+		expect(seen).to.deep.equal([0]);
+
+		dispose(model, 1);
+		expect(seen).to.deep.equal([0, 1]);
+
+		model.count.value = 2;
+		expect(seen).to.deep.equal([0, 1, 2]);
+		expect(cleanup).toHaveBeenCalledTimes(2);
+
+		model[Symbol.dispose]();
+		expect(cleanup).toHaveBeenCalledTimes(3);
+
+		dispose(model, 1);
+		model.count.value = 3;
+		expect(seen).to.deep.equal([0, 1, 2]);
+	});
+
+	it("does not revive explicitly disposed effects, child models, or failed cleanups on resume", () => {
+		const parentSeen: number[] = [];
+		const selfDisposedSeen: number[] = [];
+		const childSeen: number[] = [];
+		const throwingSeen: number[] = [];
+		let shouldThrow = true;
+
+		const ChildModel = createModel(() => {
+			const count = signal(0);
+			effect(() => {
+				childSeen.push(count.value);
+			});
+			return { count };
+		});
+
+		const ParentModel = createModel(() => {
+			const count = signal(0);
+			const child = new ChildModel();
+			effect(() => {
+				parentSeen.push(count.value);
+			});
+			const stop = effect(() => {
+				selfDisposedSeen.push(count.value);
+			});
+			effect(() => {
+				throwingSeen.push(count.value);
+				return () => {
+					if (shouldThrow) {
+						shouldThrow = false;
+						throw new Error("cleanup failed");
+					}
+				};
+			});
+			return { count, child, stop };
+		});
+
+		const parent = new ParentModel();
+		const dispose = parent[Symbol.dispose] as (s?: unknown, r?: number) => void;
+
+		parent.stop();
+		parent.child[Symbol.dispose]();
+
+		expect(() => dispose(parent, 0)).to.throw("cleanup failed");
+
+		parent.count.value = 1;
+		parent.child.count.value = 1;
+		dispose(parent, 1);
+
+		expect(parentSeen).to.deep.equal([0, 1]);
+		expect(selfDisposedSeen).to.deep.equal([0]);
+		expect(childSeen).to.deep.equal([0]);
+		expect(throwingSeen).to.deep.equal([0]);
+
+		parent[Symbol.dispose]();
+	});
+
+	it("treats non-sentinel arguments as terminal disposal and handles re-entrant disposal", () => {
+		const seen: number[] = [];
+		let model!: { count: Signal<number>; [Symbol.dispose](): void };
+
+		const TestModel = createModel(() => {
+			const count = signal(0);
+			effect(() => {
+				seen.push(count.value);
+				return () => {
+					model[Symbol.dispose]();
+				};
+			});
+			return { count };
+		});
+
+		model = new TestModel();
+		const dispose = model[Symbol.dispose] as (s?: unknown, r?: number) => void;
+
+		expect(() => dispose("not-the-model", 1)).not.to.throw();
+		model.count.value = 1;
+		dispose(model, 1);
+		expect(seen).to.deep.equal([0]);
+	});
 });

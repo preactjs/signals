@@ -1,5 +1,5 @@
-import { createElement, Fragment } from "react";
-import { signal, createModel } from "@preact/signals-core";
+import { createElement, Fragment, StrictMode, Suspense } from "react";
+import { signal, effect, createModel } from "@preact/signals-core";
 import { useModel } from "@preact/signals-react/runtime";
 import {
 	act,
@@ -174,6 +174,100 @@ describe("useModel", () => {
 
 		await act(() => root.unmount());
 		expect(disposeSpy).toHaveBeenCalledTimes(1);
+	});
+
+	it("resumes model effects after StrictMode effect replay", async () => {
+		const seen: number[] = [];
+		const CountModel = createModel(() => {
+			const count = signal(0);
+			effect(() => {
+				seen.push(count.value);
+			});
+			return { count };
+		});
+
+		let model!: InstanceType<typeof CountModel>;
+		function Counter() {
+			model = useModel(CountModel);
+			return <div>{model.count}</div>;
+		}
+
+		await render(
+			<StrictMode>
+				<Counter />
+			</StrictMode>
+		);
+
+		seen.length = 0;
+		await act(() => {
+			model.count.value = 1;
+		});
+		expect(seen).toEqual([1]);
+
+		await act(() => root.unmount());
+		model.count.value = 2;
+		expect(seen).toEqual([1]);
+	});
+
+	it("does not pause or re-run model effects when a sibling suspends", async () => {
+		const seen: number[] = [];
+		const cleanup = vi.fn();
+		const CountModel = createModel(() => {
+			const count = signal(0);
+			effect(() => {
+				seen.push(count.value);
+				return cleanup;
+			});
+			return { count };
+		});
+
+		let model!: InstanceType<typeof CountModel>;
+		function Counter() {
+			model = useModel(CountModel);
+			return <div>{model.count}</div>;
+		}
+
+		let loaded = false;
+		let resolve!: () => void;
+		const promise = new Promise<void>(r => {
+			resolve = r;
+		});
+		function Suspender() {
+			if (!loaded) throw promise;
+			return null;
+		}
+
+		function App({ suspend }: { suspend: boolean }) {
+			return (
+				<Suspense fallback={<span>loading</span>}>
+					<Counter />
+					{suspend && <Suspender />}
+				</Suspense>
+			);
+		}
+
+		await render(<App suspend={false} />);
+		expect(seen).toEqual([0]);
+		expect(cleanup).not.toHaveBeenCalled();
+
+		await render(<App suspend={true} />);
+		expect(cleanup).not.toHaveBeenCalled();
+
+		await act(async () => {
+			loaded = true;
+			resolve();
+			await promise;
+		});
+		expect(seen).toEqual([0]);
+		expect(cleanup).not.toHaveBeenCalled();
+
+		await act(() => {
+			model.count.value = 1;
+		});
+		expect(seen).toEqual([0, 1]);
+
+		await act(() => root.unmount());
+		expect(cleanup).toHaveBeenCalledTimes(2);
 	});
 
 	it("ignores changing the factory function between renders", async () => {

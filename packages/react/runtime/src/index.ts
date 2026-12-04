@@ -479,10 +479,6 @@ export function useAsyncComputed<T>(
 		() => (typeof source === "function" ? signal(false) : undefined),
 		Empty
 	);
-	const idle = useMemo(
-		() => (activation ? new Promise<never>(() => {}) : undefined),
-		Empty
-	);
 	const owned = useMemo(
 		() =>
 			activation
@@ -490,7 +486,7 @@ export function useAsyncComputed<T>(
 						() =>
 							activation.value
 								? ($compute.current as AsyncComputedFn<T>)()
-								: (idle as Promise<never>),
+								: new Promise<never>(() => {}),
 						options
 					)
 				: undefined,
@@ -501,13 +497,10 @@ export function useAsyncComputed<T>(
 		if (!owned || !activation) return;
 
 		activation.value = true;
+		// Only deactivate: the same hook state can be reactivated after effect
+		// replay, and an inactive instance subscribes to nothing but `activation`.
 		return () => {
 			activation.value = false;
-			// Strict effects can clean up and restart the same hook state. Defer
-			// final disposal so a same-turn restart can reactivate it.
-			queueMicrotask(() => {
-				if (!activation.peek()) instance.dispose();
-			});
 		};
 	}, [instance]);
 
@@ -558,6 +551,25 @@ export function useModel<TModel>(
 		| (() => Model<TModel>);
 
 	const [inst] = useState(() => (factory as InternalFactory)());
-	useEffect(() => inst[Symbol.dispose], [inst]);
+	const paused = useRef(false);
+	const resume = () => {
+		const d = inst[Symbol.dispose] as (s?: unknown, r?: number) => void;
+		if (paused.current && d) {
+			paused.current = false;
+			d(inst, 1);
+		}
+	};
+	// Resume before paint, but pause in passive cleanup so React Suspense
+	// fallbacks do not tear down models while passive effects stay mounted.
+	useIsomorphicLayoutEffect(resume, [inst]);
+	useEffect(() => {
+		resume();
+		const d = inst[Symbol.dispose] as (s?: unknown, r?: number) => void;
+		if (!d) return;
+		return () => {
+			paused.current = true;
+			d(inst, 0);
+		};
+	}, [inst]);
 	return inst;
 }

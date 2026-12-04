@@ -1,10 +1,15 @@
 // @ts-expect-error React's act environment flag is intentionally global.
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
+import * as React from "react";
 import { Component, createElement, StrictMode, Suspense } from "react";
-import type { ReactNode } from "react";
-import { asyncComputed, signal } from "@preact/signals-core";
-import { useAsyncComputed, useSignals } from "@preact/signals-react/runtime";
+import type { ComponentType, ReactNode } from "react";
+import { asyncComputed, createModel, signal } from "@preact/signals-core";
+import {
+	useAsyncComputed,
+	useModel,
+	useSignals,
+} from "@preact/signals-react/runtime";
 import {
 	Root,
 	act,
@@ -25,6 +30,16 @@ function defer<T = void>() {
 }
 
 const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+
+// React 19.2+
+const Activity = (React as any).Activity as
+	| ComponentType<{ mode: "visible" | "hidden"; children: ReactNode }>
+	| undefined;
+
+function inActivity(mode: "visible" | "hidden", children: ReactNode) {
+	const Mode = Activity!;
+	return <Mode mode={mode}>{children}</Mode>;
+}
 
 function track<T>(dependency: unknown, value: T): T {
 	void dependency;
@@ -119,6 +134,76 @@ describe("useAsyncComputed", () => {
 		expect(scratch.textContent).to.equal("ready");
 	});
 
+	it.skipIf(!Activity)(
+		"keeps tracking after an Activity is hidden and shown",
+		async () => {
+			const dependency = signal("a");
+			function App() {
+				useSignals();
+				const result = useAsyncComputed(() =>
+					Promise.resolve(dependency.value)
+				);
+				return <p>{result.value ?? "none"}</p>;
+			}
+
+			await render(inActivity("visible", <App />));
+			await act(tick);
+			expect(scratch.textContent).to.equal("a");
+
+			await render(inActivity("hidden", <App />));
+			await act(tick);
+			await render(inActivity("visible", <App />));
+			await act(tick);
+
+			await act(async () => {
+				dependency.value = "b";
+				await tick();
+			});
+			expect(scratch.textContent).to.equal("b");
+		}
+	);
+
+	it.skipIf(!Activity)(
+		"keeps a reader suspended on a pending async computed of a paused model",
+		async () => {
+			const user = defer<{ name: string }>();
+			const UserModel = createModel(() => ({
+				user: asyncComputed(() => user.promise),
+			}));
+			const seen: unknown[] = [];
+			function Details({ model }: { model: InstanceType<typeof UserModel> }) {
+				useSignals();
+				const result = useAsyncComputed(model.user, { suspend: true });
+				seen.push(result.value);
+				return <p>{result.value?.name}</p>;
+			}
+			function Page() {
+				const model = useModel(UserModel);
+				return (
+					<Suspense fallback={<span>inner</span>}>
+						<Details model={model} />
+					</Suspense>
+				);
+			}
+
+			await render(inActivity("visible", <Page />));
+			await act(tick);
+			expect(scratch.textContent).to.equal("inner");
+
+			await render(inActivity("hidden", <Page />));
+			await act(tick);
+			await render(inActivity("visible", <Page />));
+			await act(tick);
+
+			await act(async () => {
+				user.resolve({ name: "Ada" });
+				await tick();
+			});
+			expect(scratch.textContent).to.equal("Ada");
+			expect(seen).not.to.include(undefined);
+		}
+	);
+
 	it("throws errors to an error boundary by default", async () => {
 		const deferred = defer<string>();
 		function App() {
@@ -185,7 +270,7 @@ describe("useAsyncComputed", () => {
 		expect(scratch.textContent).to.equal("error:boom");
 	});
 
-	it("disposes callback-created instances on unmount", async () => {
+	it("stops callback-created instances on unmount", async () => {
 		const dependency = signal(1);
 		const deferred = defer<number>();
 		let runs = 0;

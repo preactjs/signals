@@ -415,6 +415,14 @@ hook(OptionsTypes.UNMOUNT, (old, vnode: VNode) => {
 				component._updater = undefined;
 				updater._dispose();
 			}
+			const models = component._models;
+			if (models) {
+				component._models = undefined;
+				let model;
+				while ((model = models.pop())) {
+					if (model[Symbol.dispose]) model[Symbol.dispose]!();
+				}
+			}
 		}
 	}
 	old(vnode);
@@ -536,10 +544,6 @@ export function useAsyncComputed<T>(
 		() => (typeof source === "function" ? signal(false) : undefined),
 		[]
 	);
-	const idle = useMemo(
-		() => (activation ? new Promise<never>(() => {}) : undefined),
-		[]
-	);
 	const owned = useMemo(
 		() =>
 			activation
@@ -547,7 +551,7 @@ export function useAsyncComputed<T>(
 						() =>
 							activation.value
 								? ($compute.current as AsyncComputedFn<T>)()
-								: (idle as Promise<never>),
+								: new Promise<never>(() => {}),
 						options
 					)
 				: undefined,
@@ -558,13 +562,10 @@ export function useAsyncComputed<T>(
 		if (!owned || !activation) return;
 
 		activation.value = true;
+		// Only deactivate: the same hook state can be reactivated after effect
+		// replay, and an inactive instance subscribes to nothing but `activation`.
 		return () => {
 			activation.value = false;
-			// Strict effects can clean up and restart the same hook state. Defer
-			// final disposal so a same-turn restart can reactivate it.
-			queueMicrotask(() => {
-				if (!activation.peek()) instance.dispose();
-			});
 		};
 	}, [instance]);
 
@@ -667,8 +668,28 @@ export function useModel<TModel>(
 		| InternalModelConstructor<TModel, []>
 		| (() => Model<TModel>);
 
-	const inst = useMemo(() => (factory as InternalFactory)(), []);
-	useEffect(() => inst[Symbol.dispose], [inst]);
+	const owner = currentComponent;
+	const inst = useMemo(() => {
+		const model = (factory as InternalFactory)();
+		if (owner) (owner._models || (owner._models = [])).push(model);
+		return model;
+	}, []);
+	const paused = useRef(false);
+	// A layout effect resumes before paint, so effect-derived state that went
+	// stale while paused is not shown.
+	useLayoutEffect(() => {
+		const d = inst[Symbol.dispose] as (s?: unknown, r?: number) => void;
+		if (!d) return;
+		if (paused.current) {
+			paused.current = false;
+			d(inst, 1);
+		}
+		return () => {
+			if (owner && owner._updateFlags & IS_UNMOUNTED) return;
+			paused.current = true;
+			d(inst, 0);
+		};
+	}, [inst]);
 	return inst;
 }
 
