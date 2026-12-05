@@ -61,6 +61,7 @@
       "$_notify": "N",
       "core: Signal+Node+Computed+Effect": "",
       "$_debugCallback": "y",
+      "$_debugIdentity": "I",
       "$_flags": "f",
       "$_version": "i",
       "$_subscribe": "S",

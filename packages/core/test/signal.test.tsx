@@ -224,6 +224,111 @@ describe("signal", () => {
 			expect(unwatched).toHaveBeenCalledOnce();
 			expect(calls).to.deep.equal([1, 2]);
 		});
+
+		it("should keep a computed fresh when watched re-evaluates it while subscribing", () => {
+			const later = signal(0);
+			const first = signal(1, {
+				watched() {
+					// Re-evaluates `total` before `later` is subscribed, then changes it.
+					total.peek();
+					later.value = 2;
+				},
+			});
+			const total = computed(() => first.value + later.value);
+			total.peek();
+
+			const values: number[] = [];
+			const dispose = effect(() => {
+				values.push(total.value);
+			});
+			expect(total.peek()).to.equal(3);
+
+			later.value = 3;
+			expect(values[values.length - 1]).to.equal(4);
+			dispose();
+		});
+
+		it("should keep sources linked when watched briefly subscribes to the same computed", () => {
+			const later = signal(2);
+			const first = signal(1, {
+				watched() {
+					total.subscribe(() => {})();
+				},
+			});
+			const total = computed(() => first.value + later.value);
+			expect(total.peek()).to.equal(3);
+			const values: number[] = [];
+			const dispose = total.subscribe(value => values.push(value));
+			first.value = 4;
+			expect(values).to.deep.equal([3, 6]);
+			dispose();
+		});
+
+		it("should finish subscribing when watched briefly subscribes and refreshes the computed", () => {
+			const later = signal(0);
+			let calls = 0;
+			const first = signal(1, {
+				watched() {
+					// Bound the retries so a regression fails instead of hanging.
+					if (++calls === 3) return;
+					total.subscribe(() => {})();
+					later.value++;
+					total.peek();
+				},
+			});
+			const total = computed(() => first.value + later.value);
+			expect(total.peek()).to.equal(1);
+			const dispose = total.subscribe(() => {});
+			expect(calls).to.equal(1);
+			dispose();
+		});
+
+		it("should not link a computed its subscriber dropped while subscribing", () => {
+			const unwatched = vi.fn();
+			const t = signal(true);
+			const x = signal(0, {
+				watched() {
+					t.value = false;
+					c.peek();
+				},
+				unwatched,
+			});
+			const d = computed(() => x.value);
+			const c = computed(() => (t.value ? d.value : -1));
+			// Evaluate without subscribing, like a React render.
+			expect(c.value).to.equal(0);
+			const dispose = effect(() => {
+				c.value;
+			});
+			expect(c.peek()).to.equal(-1);
+			dispose();
+			expect((d as any)._targets).to.equal(undefined);
+			expect(unwatched).toHaveBeenCalledOnce();
+		});
+
+		it("should subscribe every source when watched reorders a computed's sources", () => {
+			const reverse = signal(false);
+			const later = signal(2);
+			const first = signal(1, {
+				watched() {
+					reverse.value = true;
+					total.peek();
+				},
+			});
+			const total = computed(() =>
+				reverse.value ? later.value + first.value : first.value + later.value
+			);
+			total.peek();
+
+			const values: number[] = [];
+			const dispose = effect(() => {
+				values.push(total.value);
+			});
+
+			later.value = 5;
+			expect(values[values.length - 1]).to.equal(6);
+			dispose();
+		});
 	});
 
 	it("signals should be identified with a symbol", () => {
