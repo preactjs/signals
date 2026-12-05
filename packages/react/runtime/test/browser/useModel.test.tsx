@@ -272,8 +272,6 @@ describe("useModel", () => {
 		expect(cleanup).toHaveBeenCalledTimes(2);
 	});
 
-	// Before React 18 the useSyncExternalStore shim never reads the server
-	// snapshot, so a server render in a browser isn't detected.
 	it.skipIf(parseInt(version) < 18)(
 		"resumes a server-rendered model once hydration commits",
 		async () => {
@@ -297,11 +295,9 @@ describe("useModel", () => {
 			const container = document.createElement("div");
 			document.body.appendChild(container);
 			container.innerHTML = renderToString(<App />);
-			// Server rendering in a browser warns about useLayoutEffect. Only
-			// hydration warnings matter here.
+			// Ignore the useLayoutEffect warning from server rendering in a browser.
 			getConsoleErrorSpy().mockClear();
 
-			// Detected as a server render even though `window` exists.
 			count.value = 1;
 			count.value = 0;
 			expect(spy).toHaveBeenCalledTimes(1);
@@ -311,8 +307,7 @@ describe("useModel", () => {
 				hydrated = hydrateRoot(container, <App />);
 			});
 			expect(container.innerHTML).to.equal("<p>0</p>");
-			// Hydration creates the model and resumes it on commit, running its
-			// effect twice.
+			// Hydration runs the effect on creation and again on resume.
 			expect(spy).toHaveBeenCalledTimes(3);
 
 			await act(() => {
