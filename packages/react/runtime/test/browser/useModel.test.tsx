@@ -1,10 +1,9 @@
-import { createElement, Fragment, StrictMode, Suspense } from "react";
+import { createElement, Fragment, StrictMode, Suspense, version } from "react";
 import { signal, effect, createModel } from "@preact/signals-core";
 import { useModel, useSignals } from "@preact/signals-react/runtime";
 import { renderToString } from "react-dom/server";
 import {
 	act,
-	isReact16,
 	getConsoleErrorSpy,
 	checkConsoleErrorLogs,
 	createRoot,
@@ -273,7 +272,9 @@ describe("useModel", () => {
 		expect(cleanup).toHaveBeenCalledTimes(2);
 	});
 
-	it.skipIf(isReact16)(
+	// Before React 18 the useSyncExternalStore shim never reads the server
+	// snapshot, so a server render in a browser isn't detected.
+	it.skipIf(parseInt(version) < 18)(
 		"resumes a server-rendered model once hydration commits",
 		async () => {
 			const count = signal(0);
@@ -310,6 +311,9 @@ describe("useModel", () => {
 				hydrated = hydrateRoot(container, <App />);
 			});
 			expect(container.innerHTML).to.equal("<p>0</p>");
+			// Hydration creates the model and resumes it on commit, running its
+			// effect twice.
+			expect(spy).toHaveBeenCalledTimes(3);
 
 			await act(() => {
 				count.value = 2;

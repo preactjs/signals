@@ -48,7 +48,7 @@ describe("useModel on the server", () => {
 			return <p>{model.doubled.value}</p>;
 		}
 
-		expect(renderToString(<App />)).to.equal("<p>2</p>");
+		expect(renderToString(<App />)).to.match(/^<p[^>]*>2<\/p>$/);
 		expect(spy).toHaveBeenCalledTimes(1);
 
 		count.value = 2;

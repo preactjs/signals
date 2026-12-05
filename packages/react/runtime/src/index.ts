@@ -553,8 +553,9 @@ const subscribeNoop = () => noop;
 function useIsServerRender(): boolean {
 	readServerSnapshot = false;
 	useSyncExternalStore(subscribeNoop, getClientSnapshot, getServerSnapshot);
-	// The React 16/17 shim never calls getServerSnapshot.
-	return readServerSnapshot || typeof window === "undefined";
+	// The React 16/17 shim never calls getServerSnapshot. Newer versions always
+	// do, so don't treat window-less client renderers as servers there.
+	return readServerSnapshot || (major < 18 && typeof window === "undefined");
 }
 
 export function useModel<TModel>(
