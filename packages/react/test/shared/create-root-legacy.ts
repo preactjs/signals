@@ -1,4 +1,4 @@
-import { render, unmountComponentAtNode } from "react-dom";
+import { hydrate, render, unmountComponentAtNode } from "react-dom";
 
 export interface Root {
 	render(element: JSX.Element | null): void;
@@ -19,4 +19,16 @@ export function createRoot(container: Element): Root {
 	}
 
 	return createRootCache(container);
+}
+
+export function hydrateRoot(container: Element, element: JSX.Element): Root {
+	hydrate(element, container);
+	return {
+		render(element: JSX.Element) {
+			render(element, container);
+		},
+		unmount() {
+			unmountComponentAtNode(container);
+		},
+	};
 }

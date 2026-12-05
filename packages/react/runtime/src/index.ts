@@ -543,6 +543,20 @@ interface InternalModelConstructor<
 	(...args: TArgs): Model<TModel>;
 }
 
+let readServerSnapshot = false;
+const getClientSnapshot = () => false;
+// React only reads the server snapshot while rendering on the server or
+// hydrating. Return the client value so hydration doesn't schedule a re-render.
+const getServerSnapshot = () => ((readServerSnapshot = true), false);
+const subscribeNoop = () => noop;
+
+function useIsServerRender(): boolean {
+	readServerSnapshot = false;
+	useSyncExternalStore(subscribeNoop, getClientSnapshot, getServerSnapshot);
+	// The React 16/17 shim never calls getServerSnapshot.
+	return readServerSnapshot || typeof window === "undefined";
+}
+
 export function useModel<TModel>(
 	factory: ModelConstructor<TModel, []> | (() => Model<TModel>)
 ): Model<TModel> {
@@ -550,8 +564,19 @@ export function useModel<TModel>(
 		| InternalModelConstructor<TModel, []>
 		| (() => Model<TModel>);
 
-	const [inst] = useState(() => (factory as InternalFactory)());
+	const server = useIsServerRender();
 	const paused = useRef(false);
+	const [inst] = useState(() => {
+		const model = (factory as InternalFactory)();
+		const d = model[Symbol.dispose] as (s?: unknown, r?: number) => void;
+		// Nothing cleans up a server render, so don't leave the model subscribed.
+		// When hydrating, the commit below resumes it.
+		if (server && d) {
+			paused.current = true;
+			d(model, 0);
+		}
+		return model;
+	});
 	const resume = () => {
 		const d = inst[Symbol.dispose] as (s?: unknown, r?: number) => void;
 		if (paused.current && d) {

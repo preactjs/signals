@@ -1,11 +1,14 @@
 import { createElement, Fragment, StrictMode, Suspense } from "react";
 import { signal, effect, createModel } from "@preact/signals-core";
-import { useModel } from "@preact/signals-react/runtime";
+import { useModel, useSignals } from "@preact/signals-react/runtime";
+import { renderToString } from "react-dom/server";
 import {
 	act,
+	isReact16,
 	getConsoleErrorSpy,
 	checkConsoleErrorLogs,
 	createRoot,
+	hydrateRoot,
 	type Root,
 } from "../../../test/shared/utils.js";
 import {
@@ -269,6 +272,57 @@ describe("useModel", () => {
 		await act(() => root.unmount());
 		expect(cleanup).toHaveBeenCalledTimes(2);
 	});
+
+	it.skipIf(isReact16)(
+		"resumes a server-rendered model once hydration commits",
+		async () => {
+			const count = signal(0);
+			const spy = vi.fn();
+			const Model = createModel(() => {
+				const value = signal(0);
+				effect(() => {
+					value.value = count.value;
+					spy();
+				});
+				return { value };
+			});
+
+			function App() {
+				useSignals();
+				const model = useModel(Model);
+				return <p>{model.value.value}</p>;
+			}
+
+			const container = document.createElement("div");
+			document.body.appendChild(container);
+			container.innerHTML = renderToString(<App />);
+			// Server rendering in a browser warns about useLayoutEffect. Only
+			// hydration warnings matter here.
+			getConsoleErrorSpy().mockClear();
+
+			// Detected as a server render even though `window` exists.
+			count.value = 1;
+			count.value = 0;
+			expect(spy).toHaveBeenCalledTimes(1);
+
+			let hydrated!: Root;
+			await act(() => {
+				hydrated = hydrateRoot(container, <App />);
+			});
+			expect(container.innerHTML).to.equal("<p>0</p>");
+
+			await act(() => {
+				count.value = 2;
+			});
+			expect(container.innerHTML).to.equal("<p>2</p>");
+
+			await act(() => hydrated.unmount());
+			spy.mockClear();
+			count.value = 3;
+			expect(spy).not.toHaveBeenCalled();
+			container.remove();
+		}
+	);
 
 	it("ignores changing the factory function between renders", async () => {
 		const CountModel = createModel(() => ({
