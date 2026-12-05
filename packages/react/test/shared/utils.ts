@@ -10,7 +10,7 @@ export interface Root {
 export const isProd = process.env.NODE_ENV === "production";
 export const isReact16 = React.version.startsWith("16.");
 
-export { createRoot } from "./create-root";
+export { createRoot, hydrateRoot } from "./create-root";
 
 // When testing using react's production build, we can't use act (React
 // explicitly throws an error in this situation). So instead we'll fake act by
