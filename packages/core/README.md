@@ -29,9 +29,11 @@ npm install @preact/signals-core
 
 The signals library exposes a small set of primitives you can use to model everything from simple state to structured reactive models.
 
+Always read signals with `.value` by default. Signals are only tracked inside a tracking context like a [`computed`](#computedfn) or an [`effect`](#effectfn), and framework adapters like `@preact/signals` and `@preact/signals-react` set one up automatically for each component. Outside a tracking context (such as event handlers or async callbacks), `.value` is just a plain read, so you shouldn't have to think about whether a read will subscribe.
+
 ### `signal(initialValue)`
 
-The `signal` function creates a new signal. A signal is a container for a value that can change over time. You can read a signal's value or subscribe to value updates by accessing its `.value` property.
+The `signal` function creates a new signal. A signal is a container for a value that can change over time. Access its `.value` property to read it (and subscribe automatically when inside a tracking context).
 
 ```js
 import { signal } from "@preact/signals-core";
@@ -67,7 +69,7 @@ The `name` option will be used in the `@preact/signals-debug` package to provide
 
 #### `signal.peek()`
 
-In the rare instance that you have an effect that should write to another signal based on the previous value, but you _don't_ want the effect to be subscribed to that signal, you can read a signals's previous value via `signal.peek()`.
+In the rare instance that you have an effect that should write to another signal based on its current value, but you _don't_ want the effect to be subscribed to that signal, you can read the signal's current value without subscribing via `signal.peek()`.
 
 ```js
 const counter = signal(0);
@@ -82,7 +84,7 @@ effect(() => {
 });
 ```
 
-Note that you should only use `signal.peek()` if you really need it. Reading a signal's value via `signal.value` is the preferred way in most scenarios.
+Note that you should only use `signal.peek()` when you explicitly want to opt out of tracking. Always prefer `signal.value` everywhere else, since `.peek()` is never needed outside of a tracking context.
 
 ### `computed(fn)`
 
