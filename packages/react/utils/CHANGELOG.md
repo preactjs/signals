@@ -4,6 +4,14 @@
 
 ### Patch Changes
 
+- Updated dependencies [[`3d9ed94`](https://github.com/preactjs/signals/commit/3d9ed94be3c4c49d336d7151bc265bd60708e3ab), [`d0dea06`](https://github.com/preactjs/signals/commit/d0dea06b14ecf029b7dec5d60df32812aea92786), [`f7930fe`](https://github.com/preactjs/signals/commit/f7930fe07158f19354ceaf4c9fd7040655c6c714), [`0cfdf81`](https://github.com/preactjs/signals/commit/0cfdf810d54a23483554f0eacb55a9ca6c5f7570), [`7a915d9`](https://github.com/preactjs/signals/commit/7a915d933e7f0f39a8e8ecaabf18b3c942e17c5f)]:
+  - @preact/signals-core@1.15.0
+  - @preact/signals-react@3.13.0
+
+## null
+
+### Patch Changes
+
 - Updated dependencies [[`e83a981`](https://github.com/preactjs/signals/commit/e83a9815de29d661ebf843c2d34361f3ad4f9ed1)]:
   - @preact/signals-react@3.12.0
 
