@@ -670,7 +670,7 @@ export function useModel<TModel>(
 
 	const owner = currentComponent;
 	const inst = useMemo(() => {
-		const model = (factory as InternalFactory)();
+		const model = untracked(() => (factory as InternalFactory)());
 		if (owner) (owner._models || (owner._models = [])).push(model);
 		return model;
 	}, []);

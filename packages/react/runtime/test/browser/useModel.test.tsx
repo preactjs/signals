@@ -1,6 +1,6 @@
 import { createElement, Fragment, StrictMode, Suspense } from "react";
 import { signal, effect, createModel } from "@preact/signals-core";
-import { useModel } from "@preact/signals-react/runtime";
+import { useModel, useSignals } from "@preact/signals-react/runtime";
 import {
 	act,
 	getConsoleErrorSpy,
@@ -268,6 +268,32 @@ describe("useModel", () => {
 
 		await act(() => root.unmount());
 		expect(cleanup).toHaveBeenCalledTimes(2);
+	});
+
+	it("does not subscribe the component to signals read during model init", async () => {
+		const external = signal(1);
+		const CountModel = createModel(() => ({
+			count: signal(external.value),
+		}));
+
+		const renderSpy = vi.fn();
+		function Counter() {
+			useSignals();
+			const model = useModel(CountModel);
+			renderSpy();
+			return <p>{model.count.value}</p>;
+		}
+
+		await render(<Counter />);
+		expect(scratch.textContent).toBe("1");
+		expect(renderSpy).toHaveBeenCalledTimes(1);
+
+		await act(() => {
+			external.value = 2;
+		});
+
+		expect(scratch.textContent).toBe("1");
+		expect(renderSpy).toHaveBeenCalledTimes(1);
 	});
 
 	it("ignores changing the factory function between renders", async () => {
