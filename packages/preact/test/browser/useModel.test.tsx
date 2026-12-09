@@ -270,6 +270,31 @@ describe("useModel", () => {
 		expect(modelInstances[0]).toBe(modelInstances[1]);
 	});
 
+	it("does not subscribe the component to signals read during model init", () => {
+		const external = signal(1);
+		const CountModel = createModel(() => ({
+			count: signal(external.value),
+		}));
+
+		const renderSpy = vi.fn();
+		function Counter() {
+			const model = useModel(CountModel);
+			renderSpy();
+			return <p>{model.count}</p>;
+		}
+
+		render(<Counter />, scratch);
+		expect(scratch.textContent).toBe("1");
+		expect(renderSpy).toHaveBeenCalledTimes(1);
+
+		act(() => {
+			external.value = 2;
+		});
+
+		expect(scratch.textContent).toBe("1");
+		expect(renderSpy).toHaveBeenCalledTimes(1);
+	});
+
 	describe("Typescript Types", () => {
 		it("fail when using useModel with incompatible model constructor", () => {
 			function SimpleClass() {

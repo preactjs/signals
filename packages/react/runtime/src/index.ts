@@ -2,6 +2,7 @@ import {
 	signal,
 	computed,
 	effect,
+	untracked,
 	asyncComputed,
 	type AsyncComputedFn,
 	type AsyncComputedSignal,
@@ -550,7 +551,9 @@ export function useModel<TModel>(
 		| InternalModelConstructor<TModel, []>
 		| (() => Model<TModel>);
 
-	const [inst] = useState(() => (factory as InternalFactory)());
+	const [inst] = useState(() =>
+		untracked(() => (factory as InternalFactory)())
+	);
 	const paused = useRef(false);
 	const resume = () => {
 		const d = inst[Symbol.dispose] as (s?: unknown, r?: number) => void;
