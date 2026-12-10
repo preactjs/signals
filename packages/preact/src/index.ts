@@ -34,6 +34,7 @@ import {
 	AugmentedComponent,
 	AugmentedElement as Element,
 } from "./internal";
+import { updateStyle } from "./dom-style";
 
 export {
 	signal,
@@ -357,13 +358,16 @@ function createPropUpdater(
 			this._notify = notifyDomUpdates;
 			const value = changeSignal.value.value;
 			// If Preact just rendered this value, don't render it again:
-			if (props[prop] === value) return;
+			const previous = props[prop];
+			if (previous === value) return;
 			// Write the value back into the rendered props so that Preact's next
 			// diff compares against what is actually in the DOM. The Signal
 			// reference itself lives in vnode.__np and is restored into props by
 			// the UNMOUNT hook, so this never clobbers it.
 			props[prop] = value;
-			if (setAsProperty) {
+			if (prop === "style" && dom.style) {
+				updateStyle(dom.style, value, previous);
+			} else if (setAsProperty) {
 				// @ts-ignore-next-line silly
 				dom[prop] = value;
 				// Match Preact's attribute handling: data-* and aria-* attributes
