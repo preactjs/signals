@@ -1,5 +1,11 @@
 # @preact/eslint-plugin-signals
 
+## 0.3.1
+
+### Patch Changes
+
+- [#1011](https://github.com/preactjs/signals/pull/1011) [`9cc089d`](https://github.com/preactjs/signals/commit/9cc089d6294346b6ef812bb8c2cc8c2e34115777) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Don't flag `.value` reads in an awaited expression (e.g. `await fetch(url.value)`) or in the iterable of a `for await` loop in `no-value-after-await`, since they are evaluated before the function suspends.
+
 ## 0.3.0
 
 ### Minor Changes

@@ -1,5 +1,22 @@
 # @preact/signals
 
+## 2.12.0
+
+### Minor Changes
+
+- [#686](https://github.com/preactjs/signals/pull/686) [`d0dea06`](https://github.com/preactjs/signals/commit/d0dea06b14ecf029b7dec5d60df32812aea92786) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Add experimental async computed signals with model ownership and Preact and React hooks.
+
+### Patch Changes
+
+- [#1002](https://github.com/preactjs/signals/pull/1002) [`0b507e0`](https://github.com/preactjs/signals/commit/0b507e05c779f629a2da5eb315ef06b96371c56a) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Don't subscribe a rendering component to signals read by hook effects that Preact flushes during its render.
+
+- [#1010](https://github.com/preactjs/signals/pull/1010) [`0cfdf81`](https://github.com/preactjs/signals/commit/0cfdf810d54a23483554f0eacb55a9ca6c5f7570) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Pause and resume model effects and callback-created `useAsyncComputed` instances across effect cleanup and replay (Preact 11 Suspense, React `<Activity>`, and `<StrictMode>`), keeping paused model `asyncComputed`s pending and resuming `useModel` before paint.
+
+- [#1016](https://github.com/preactjs/signals/pull/1016) [`7a915d9`](https://github.com/preactjs/signals/commit/7a915d933e7f0f39a8e8ecaabf18b3c942e17c5f) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Run `useModel` factories untracked so signals read during model initialization do not subscribe the rendering component.
+
+- Updated dependencies [[`3d9ed94`](https://github.com/preactjs/signals/commit/3d9ed94be3c4c49d336d7151bc265bd60708e3ab), [`d0dea06`](https://github.com/preactjs/signals/commit/d0dea06b14ecf029b7dec5d60df32812aea92786), [`0cfdf81`](https://github.com/preactjs/signals/commit/0cfdf810d54a23483554f0eacb55a9ca6c5f7570)]:
+  - @preact/signals-core@1.15.0
+
 ## 2.11.4
 
 ### Patch Changes
