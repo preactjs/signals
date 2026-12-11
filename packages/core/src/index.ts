@@ -73,8 +73,7 @@ function endBatch() {
 		}
 	}
 	batchIteration = 0;
-	// Computeds reconcile their snapshots lazily while the effects flush, so
-	// the snapshots are only released once the flush is done.
+	// Computeds reconcile lazily during the flush, so release snapshots after it.
 	batchSnapshots = undefined;
 	batchDepth--;
 
@@ -519,9 +518,8 @@ function needsToRecompute(target: Computed | Effect): boolean {
 			// If the dependency has definitely been updated since its version number
 			// was observed, then we need to recompute. This first check is not strictly
 			// necessary for correctness, but allows us to skip the refresh call if the
-			// dependency has already been updated. While a batch holds snapshots, a
-			// computed that was read inside the batch may still get back to the value
-			// this target saw, which only its refresh can tell.
+			// dependency has already been updated. Not while a batch holds snapshots:
+			// a computed read inside it may refresh back to the value this target saw.
 			(batchSnapshots === undefined &&
 				node._source._version !== node._version) ||
 			// Refresh the dependency. If there's something blocking the refresh (e.g. a
@@ -679,9 +677,8 @@ Computed.prototype._refresh = function () {
 		return true;
 	}
 
-	// A read inside a batch can move this computed to an intermediate value.
-	// Remember what its subscribers saw, so that getting back to that value
-	// before they look again is not a change for them.
+	// Snapshot before re-evaluating inside a batch, so that returning to this
+	// value is not a change for subscribers.
 	if (this._version > 0 && !(this._flags & HAS_ERROR)) {
 		recordBatchSnapshot(this);
 	}
