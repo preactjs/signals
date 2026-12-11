@@ -106,6 +106,7 @@ interface Plan {
 	actions: Array<Action>;
 }
 
+const MAX_ACTIONS = 10;
 const index = fc.nat({ max: 7 });
 const value = fc.integer({ min: 0, max: 3 });
 
@@ -172,7 +173,7 @@ const historyArbitrary: fc.Arbitrary<History> = fc.record({
 				{ maxLength: 4 }
 			),
 		}),
-		{ maxLength: 10 }
+		{ maxLength: MAX_ACTIONS }
 	),
 });
 
@@ -292,10 +293,20 @@ interface ExpectedPhase {
 	changed: Array<number>;
 	/** Computeds that something reads in this phase. */
 	demanded: Array<number>;
-	/** For each demanded computed, the plain signals it depends on right now. */
-	sourcesOf: Record<string, Array<number>>;
+	/** For each demanded computed, the nodes it reads right now and its value. */
+	depsOf: Record<string, Array<number>>;
+	valueOf: Record<string, number>;
 	/** Every node an effect depends on after this phase. */
 	watched: Array<number>;
+	/** Nodes that may lose every reader and gain one again within this phase. */
+	churn: Array<number>;
+}
+
+/** Who holds each node: effects as negative ids, watched computeds as nodes. */
+interface Holders {
+	watched: Array<number>;
+	readers: Map<number, Array<number>>;
+	deps: Array<Array<number>>;
 }
 
 interface Expected {
@@ -456,6 +467,56 @@ function model(plan: Plan): Expected {
 		lastRead[node - sourceCount] = { deps: now, seen: now.map(valueOf) };
 	};
 
+	const holders = (): Holders => {
+		const watched = reachKnown(mountedDeps());
+		const readers = new Map<number, Array<number>>();
+		const hold = (node: number, reader: number) =>
+			readers.set(node, [...(readers.get(node) ?? []), reader]);
+		for (const [index, entry] of mounted) {
+			entry.deps.forEach(node => hold(node, -1 - index));
+		}
+		for (const node of watched) {
+			lastRead[node - sourceCount]?.deps.forEach(dep => hold(dep, node));
+		}
+		return {
+			watched,
+			readers,
+			deps: lastRead.map(entry => entry?.deps ?? []),
+		};
+	};
+	// A reader keeps a node it still reads, so a node can only fire an extra
+	// `unwatched`/`watched` pair when every reader it had let go of it, or
+	// when a computed that was itself picked up held it for a moment.
+	const churn = (was: Holders, now: Holders): Array<number> => {
+		const computedNodes = plan.computeds.map((_, i) => sourceCount + i);
+		const held = (node: number) => was.watched.includes(node);
+		const read = (state: Holders, reader: number, node: number) =>
+			state.deps[reader - sourceCount].includes(node);
+		const holds = (state: Holders, reader: number, node: number) =>
+			(state.readers.get(node) ?? []).includes(reader);
+		const released = (node: number): boolean =>
+			(was.readers.get(node) ?? []).every(
+				reader => !holds(now, reader, node) || (reader >= 0 && released(reader))
+			);
+		const taken = (node: number): boolean =>
+			(!held(node) || released(node)) &&
+			([...(now.readers.get(node) ?? [])].some(
+				reader => !holds(was, reader, node)
+			) ||
+				computedNodes.some(
+					reader =>
+						(read(now, reader, node) &&
+							!read(was, reader, node) &&
+							held(reader)) ||
+						((read(was, reader, node) || read(now, reader, node)) &&
+							taken(reader))
+				));
+		return [...src.keys(), ...computedNodes].filter(node =>
+			held(node) && now.watched.includes(node) ? released(node) : taken(node)
+		);
+	};
+
+	let before = holders();
 	const push = (
 		kind: PhaseKind,
 		parts: {
@@ -464,21 +525,27 @@ function model(plan: Plan): Expected {
 			changed?: Array<number>;
 		}
 	) => {
-		const sourcesOf: Record<string, Array<number>> = {};
+		const depsOf: Record<string, Array<number>> = {};
+		const values: Record<string, number> = {};
 		for (const node of demanded) {
-			sourcesOf[String(node)] = sourcesIn(reachNow([node]));
+			depsOf[String(node)] = depsOfComputed(node);
+			values[String(node)] = valueOf(node);
 		}
+		const now = holders();
 		const phase: ExpectedPhase = {
 			kind,
 			effects: parts.effects ?? [],
 			changed: parts.changed ?? [],
 			demanded: [...demanded].sort((a, b) => a - b),
-			sourcesOf,
-			watched: reachKnown(mountedDeps()),
+			depsOf,
+			valueOf: values,
+			watched: now.watched,
+			churn: churn(before, now),
 		};
 		if (parts.read !== undefined) phase.read = parts.read;
 		phases.push(phase);
 		demanded = new Set();
+		before = now;
 	};
 
 	const run = (index: number, value: number): EffectEvent => ({
@@ -557,8 +624,8 @@ function model(plan: Plan): Expected {
 					owed: [],
 					idle: true,
 					spurious: spec.subscribe
-						? [run(index, entry.value)]
-						: [cleanup(index, entry.value), run(index, entry.value)],
+						? [run(index, effectValue(spec))]
+						: [cleanup(index, entry.value), run(index, effectValue(spec))],
 				});
 				continue;
 			}
@@ -604,25 +671,23 @@ function model(plan: Plan): Expected {
 			case "batch": {
 				const start = src.slice();
 				const touched = new Set<number>();
-				let readAway = false;
+				const readAway = new Set<number>();
 				const write = (spec: WriteSpec) => {
 					const changed = src[spec.source] !== spec.value;
 					src[spec.source] = spec.value;
 					if (changed) touched.add(spec.source);
 					push("write", { changed: changed ? [spec.source] : [] });
 					if (spec.read >= 0) {
-						const away = [...touched].filter(
+						const away = sourcesIn(reachNow([spec.read])).filter(
 							source => src[source] !== start[source]
 						);
 						if (
 							spec.read >= sourceCount &&
 							reachKnown(mountedDeps()).includes(spec.read) &&
-							sourcesIn(reachNow([spec.read])).some(source =>
-								away.includes(source)
-							)
+							away.length > 0
 						) {
 							reached.add("read-in-batch");
-							readAway = true;
+							away.forEach(source => readAway.add(source));
 						}
 						read(spec.read, spec.peek ? "peek" : "value");
 					}
@@ -636,7 +701,7 @@ function model(plan: Plan): Expected {
 				const reverted = [...touched].filter(
 					source => src[source] === start[source]
 				);
-				if (readAway && reverted.length > 0) {
+				if (reverted.some(source => readAway.has(source))) {
 					reached.add("read-in-reverted-batch");
 				}
 				commit([], reverted, action.outer.length);
@@ -968,8 +1033,10 @@ function checkNoRunWithoutChange(
 
 /**
  * A callback may run when its computed is demanded in this phase, has not
- * run in it yet, and either never ran or a signal it depended on changed
- * since. Only the trace knows when it last ran, so this walks the trace.
+ * run in it yet, and either never ran or a node it read at its last run has
+ * changed since: a plain signal that was written, or a computed whose callback
+ * returned a new value. Only the trace knows when it last ran, so this walks
+ * the trace.
  */
 function checkLazyMemo(
 	plan: Plan,
@@ -979,16 +1046,19 @@ function checkLazyMemo(
 	const bad = misaligned(observations, expected, LAZY_MEMO);
 	if (bad) return bad;
 	const phases = observedPhases(observations);
-	const lastSources = new Map<number, Array<number>>();
+	const lastDeps = new Map<number, Array<number>>();
+	const lastValue = new Map<number, number>();
 	const stale = new Set<number>();
 	for (let i = 0; i < phases.length; i++) {
 		const want = expected.phases[i];
-		for (const [node, sources] of lastSources) {
-			if (sources.some(source => want.changed.includes(source))) {
-				stale.add(node);
-			}
-		}
 		const ran = new Set<number>();
+		// A computed that already ran in this phase has seen the change.
+		const changed = (dep: number) => {
+			for (const [node, deps] of lastDeps) {
+				if (deps.includes(dep) && !ran.has(node)) stale.add(node);
+			}
+		};
+		want.changed.forEach(changed);
 		for (const node of phases[i].evaluated) {
 			const name = `computed ${node - plan.sources.length}`;
 			if (!want.demanded.includes(node)) {
@@ -1005,24 +1075,27 @@ function checkLazyMemo(
 					LAZY_MEMO
 				);
 			}
-			if (lastSources.has(node) && !stale.has(node)) {
+			if (lastDeps.has(node) && !stale.has(node)) {
 				return violation(
 					at(i, want),
-					`${name} ran again although no signal it depends on changed`,
+					`${name} ran again although nothing it read changed`,
 					LAZY_MEMO
 				);
 			}
 			ran.add(node);
 			stale.delete(node);
-			lastSources.set(node, want.sourcesOf[String(node)]);
+			lastDeps.set(node, want.depsOf[String(node)]);
+			const value = want.valueOf[String(node)];
+			if (lastValue.get(node) !== value) changed(node);
+			lastValue.set(node, value);
 		}
 	}
 	return pass;
 }
 
 /**
- * Effects may hand a node over in either order within a commit, so only
- * real transitions and the state at the end of each phase are checked.
+ * Effects may hand a node over in either order within a commit, so a node
+ * the model says can change hands may fire one extra pair of callbacks.
  */
 function checkWatched(
 	plan: Plan,
@@ -1032,34 +1105,42 @@ function checkWatched(
 	const bad = misaligned(observations, expected, WATCHED);
 	if (bad) return bad;
 	const phases = observedPhases(observations);
-	const watched = new Set<number>();
 	// Without callbacks there is nothing to compare.
 	const nodeCount = plan.callbacks
 		? plan.sources.length + plan.computeds.length
 		: 0;
 	for (let i = 0; i < phases.length; i++) {
 		const want = expected.phases[i];
-		for (const event of phases[i].watch) {
-			const on = event.type === "watched";
-			if (watched.has(event.node) === on) {
-				return violation(
-					at(i, want),
-					`node ${event.node}: ${event.type} fired twice in a row`,
-					WATCHED
-				);
-			}
-			if (on) watched.add(event.node);
-			else watched.delete(event.node);
-		}
+		const before = i === 0 ? [] : expected.phases[i - 1].watched;
 		for (let node = 0; node < nodeCount; node++) {
+			const was = before.includes(node);
+			const fired = phases[i].watch
+				.filter(event => event.node === node)
+				.map(event => event.type);
+			for (let j = 0; j < fired.length; j++) {
+				if ((fired[j] === "watched") === (j % 2 === 0 ? was : !was)) {
+					return violation(
+						at(i, want),
+						`node ${node}: ${fired[j]} fired twice in a row`,
+						WATCHED
+					);
+				}
+			}
 			const bad = differs(
 				at(i, want),
 				WATCHED,
-				watched.has(node),
+				fired.length % 2 === 0 ? was : !was,
 				want.watched.includes(node),
 				`node ${node} watched`
 			);
 			if (bad) return bad;
+			if (fired.length > (want.churn.includes(node) ? 3 : 1)) {
+				return violation(
+					at(i, want),
+					`node ${node}: callbacks fired although its readers kept it`,
+					WATCHED
+				);
+			}
 		}
 	}
 	return pass;
@@ -1116,6 +1197,14 @@ const inBatch = (writes: Array<WriteSpec>, nested = false): ActionSpec => ({
 	writes,
 });
 
+/** The history, continued with actions of a generated one. */
+const after =
+	(history: History) =>
+	(generated: History): History => ({
+		...history,
+		actions: [...history.actions, ...generated.actions].slice(0, MAX_ACTIONS),
+	});
+
 const histories = {
 	arbitrary: historyArbitrary,
 	runs: 100,
@@ -1134,7 +1223,7 @@ const histories = {
 		{
 			name: "two writes in a batch reach an effect through a computed",
 			enters: ["rerun"],
-			build: (): History => ({
+			build: after({
 				callbacks: true,
 				sources: [1, 2],
 				computeds: [add(0, 1)],
@@ -1145,7 +1234,7 @@ const histories = {
 		{
 			name: "a computed that keeps its value stops the change",
 			enters: ["filtered"],
-			build: (): History => ({
+			build: after({
 				callbacks: true,
 				sources: [1],
 				computeds: [parity(0)],
@@ -1154,9 +1243,20 @@ const histories = {
 			}),
 		},
 		{
+			name: "a computed behind one that keeps its value does not run",
+			enters: ["filtered"],
+			build: after({
+				callbacks: true,
+				sources: [1],
+				computeds: [parity(0), copy(1)],
+				effects: [watcher(2)],
+				actions: [set(0, 3)],
+			}),
+		},
+		{
 			name: "a batch that puts a signal back",
 			enters: ["batch-revert"],
-			build: (): History => ({
+			build: after({
 				callbacks: true,
 				sources: [2],
 				computeds: [copy(0)],
@@ -1167,7 +1267,7 @@ const histories = {
 		{
 			name: "a watched computed is read inside a batch",
 			enters: ["read-in-batch", "rerun"],
-			build: (): History => ({
+			build: after({
 				callbacks: true,
 				sources: [0],
 				computeds: [add(0, 0), add(0, 1)],
@@ -1178,7 +1278,7 @@ const histories = {
 		{
 			name: "a watched computed is read inside a batch that puts its signal back",
 			enters: ["read-in-reverted-batch", "read-in-batch", "batch-revert"],
-			build: (): History => ({
+			build: after({
 				callbacks: true,
 				sources: [2],
 				computeds: [add(0, 0)],
@@ -1189,7 +1289,7 @@ const histories = {
 		{
 			name: "a computed switches the branch it reads",
 			enters: ["switch", "rerun"],
-			build: (): History => ({
+			build: after({
 				callbacks: true,
 				sources: [1, 2, 3],
 				computeds: [pick(0, 1, 2)],
@@ -1200,7 +1300,7 @@ const histories = {
 		{
 			name: "an effect stops reading a computed that also changed",
 			enters: ["switch", "rerun"],
-			build: (): History => ({
+			build: after({
 				callbacks: true,
 				sources: [1, 1, 1],
 				computeds: [copy(2)],
@@ -1216,7 +1316,7 @@ const histories = {
 		{
 			name: "a computed gains and drops two dependencies at once",
 			enters: ["switch", "rerun"],
-			build: (): History => ({
+			build: after({
 				callbacks: false,
 				sources: [1, 2],
 				computeds: [copy(0), gate(0, 2, 1)],
@@ -1227,7 +1327,7 @@ const histories = {
 		{
 			name: "an unwatched computed drops a computed it read",
 			enters: ["switch"],
-			build: (): History => ({
+			build: after({
 				callbacks: true,
 				sources: [1, 3],
 				computeds: [copy(1), gate(0, 2, 1)],
@@ -1244,7 +1344,7 @@ const histories = {
 		{
 			name: "an effect reads its dependencies in a new order",
 			enters: ["switch", "rerun"],
-			build: (): History => ({
+			build: after({
 				callbacks: true,
 				sources: [1, 2, 3],
 				computeds: [{ op: "swap", a: 1, b: 2, c: 0 }],
@@ -1258,7 +1358,7 @@ const histories = {
 		{
 			name: "a nested batch waits for the outer one",
 			enters: ["nested", "rerun"],
-			build: (): History => ({
+			build: after({
 				callbacks: true,
 				sources: [0, 0],
 				computeds: [],
@@ -1269,7 +1369,7 @@ const histories = {
 		{
 			name: "a disposed effect cleans up once and stays quiet",
 			enters: ["dispose", "rerun"],
-			build: (): History => ({
+			build: after({
 				callbacks: true,
 				sources: [0],
 				computeds: [copy(0)],
@@ -1344,11 +1444,11 @@ oracleProperty({
 	owns: ["src/index.ts"],
 	law: {
 		statement:
-			"For every effect and every commit (a write outside a batch, or the return of the outermost batch), if a node the effect read on its last run has a different value, the effect runs exactly once, after its previous cleanup, and reads fresh values. It runs once when created, its cleanup runs once when it is disposed, and it never runs inside a batch, on a read, or after disposal.",
+			"For every effect and every commit (a write outside a batch, or the return of the outermost batch), if a node the effect read on its last run has a different value, the effect runs exactly once, after its previous cleanup, and reads fresh values. It runs once when created, its cleanup runs once when it is disposed, and it never runs again inside a batch, on a read, or after disposal.",
 		authority:
 			'packages/core/README.md, `batch(fn)`: "combine multiple signal writes into one single update that is triggered at the end when the callback completes" and "Batches can be nested and updates will be flushed when the outermost batch call completes." `effect(fn)`: "The cleanup function gets run once, either when the effect callback is next called or when the effect gets disposed, whichever happens first."',
 		limits:
-			"The order in which two different effects run in one commit is not checked. Effects do not write signals, throw, nest, or dispose themselves. An effect that runs once although nothing it read changed passes this law; the law `no run without a change` judges it.",
+			"The order in which two different effects run in one commit is not checked. Effects do not write signals, throw, nest, or dispose themselves, and none is created inside a batch. An effect that runs once although nothing it read changed passes this law; the law `no run without a change` judges it.",
 	},
 	histories,
 	resolve,
@@ -1443,9 +1543,9 @@ oracleProperty({
 	owns: ["src/index.ts"],
 	law: {
 		statement:
-			"For every computed, its callback runs only when something reads it: a read of it or of a computed that reads it, an effect being created, or a commit in which an effect or computed looks again at what it read last time. A reader looks in the order it read, and from the first node that changed it runs again, so a computed it read only after that node is not read. The callback runs at most once per read or commit, and after its first run only if a plain signal it depended on at its previous run has changed since.",
+			"For every computed, its callback runs only when something reads it: a read of it or of a computed that reads it, an effect being created, or a commit in which an effect or computed looks again at what it read last time. A reader looks in the order it read, and from the first node that changed it runs again, so a computed it read only after that node is not read. The callback runs at most once per read or commit, and after its first run only if a node it read at its previous run has changed since: a plain signal that was written, or a computed whose callback returned a new value.",
 		authority:
-			'packages/core/README.md: "They are lazy by default and automatically skip signals that no one listens to." `effect(fn)`: "Even the computed `fullName` signal won\'t change, because it knows that no one listens to it." packages/core/test/signal.test.tsx: "should not recompute dependencies unnecessarily", "should not recompute dependencies out of order" and "should only update every signal once (diamond graph)".',
+			'packages/core/README.md: "They are lazy by default and automatically skip signals that no one listens to." `effect(fn)`: "Even the computed `fullName` signal won\'t change, because it knows that no one listens to it." packages/core/test/signal.test.tsx: "should not recompute dependencies unnecessarily", "should not recompute dependencies out of order", "should bail out if result is the same" and "should only update every signal once (diamond graph)".',
 		limits:
 			"This is an upper bound on callback runs. It does not require a run: the law `fresh reads` does, through the value. A signal that changes and changes back still permits one run.",
 	},
@@ -1483,6 +1583,19 @@ oracleProperty({
 					phase.kind === "write" ? { ...phase, evaluated: [2] } : undefined
 				),
 		},
+		{
+			name: "a computed that runs although the computed it reads kept its value",
+			law: LAZY_MEMO,
+			history: {
+				constructed: "a computed behind one that keeps its value does not run",
+			},
+			corrupt: trace =>
+				corruptPhase(trace, phase =>
+					phase.kind === "commit"
+						? { ...phase, evaluated: [...phase.evaluated, 2] }
+						: undefined
+				),
+		},
 	],
 });
 
@@ -1491,11 +1604,11 @@ oracleProperty({
 	owns: ["src/index.ts"],
 	law: {
 		statement:
-			"For every signal or computed created with `watched` and `unwatched` options, `watched` is called when the first effect comes to depend on it, directly or through computeds, `unwatched` when the last one stops, and neither is called twice in a row.",
+			"For every signal or computed created with `watched` and `unwatched` options, `watched` is called when the first effect comes to depend on it, directly or through computeds, `unwatched` when the last one stops, neither is called twice in a row, and neither is called for a node whose readers all kept it.",
 		authority:
 			'packages/core/README.md, `signal(initialValue)`: "be notified when the signal gains its first subscriber and loses its last subscriber". packages/core/test/signal.test.tsx: "should call watched when first subscription occurs".',
 		limits:
-			"Within one commit a node may be released by one effect and taken by another in either order; the check accepts both, and compares the node's state at the end of each phase. The callbacks do not write signals.",
+			"Within one commit a node may be released by one reader and taken by another in either order; the check accepts both, and compares the node's state at the end of each phase. A node that goes from unwatched to watched may fire one extra pair. The callbacks do not write signals.",
 	},
 	histories,
 	resolve,
@@ -1511,6 +1624,25 @@ oracleProperty({
 			corrupt: trace =>
 				corruptPhase(trace, phase =>
 					phase.watch.length > 0 ? { ...phase, watch: [] } : undefined
+				),
+		},
+		{
+			name: "a signal that is released and taken again by the effect that kept it",
+			law: WATCHED,
+			history: {
+				constructed: "two writes in a batch reach an effect through a computed",
+			},
+			corrupt: trace =>
+				corruptPhase(trace, phase =>
+					phase.kind === "commit"
+						? {
+								...phase,
+								watch: [
+									{ node: 0, type: "unwatched" },
+									{ node: 0, type: "watched" },
+								],
+							}
+						: undefined
 				),
 		},
 	],
