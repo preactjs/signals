@@ -1,76 +1,14 @@
 /**
- * This oracle owns the reactive graph's promise that what a caller reads, and
- * what an effect is told, always matches the current values of the plain
- * signals: checked on every `.value` / `.peek()` read and on every effect
- * run, cleanup and `watched` / `unwatched` callback. It owns `signal`,
- * `computed`, `effect` and `batch` in `src/index.ts`.
+ * Oracle for the reactive graph: `signal`, `computed`, `effect` and `batch`.
  *
- * ```ts
- * computed(() => a.value + b.value).value // → a + b, recomputed from the signals as they are now
- * a.value = 1                             // → each effect that read a changed value runs once, after its cleanup
- * batch(() => { a.value = 1; b.value = 2 }) // → one run per affected effect, when the outermost batch returns
- * batch(() => { a.value = 1; a.value = 0 }) // → no effect runs when a was 0: nothing it read changed
- * computed(fn).value                      // → fn runs only when read, and only after a signal it read changed
- * ```
+ * Each history builds a small graph and runs writes, batches, reads and
+ * effect creation or disposal over it: once through the real code, and once
+ * through a model that keeps only the plain signals' values and recomputes
+ * everything else from them. The laws are in the `oracleProperty` calls at
+ * the end of this file.
  *
- * Does an effect that reads `double` run after
- * `batch(() => { foo.value = 0; double.value; foo.value = 42 })` when `foo`
- * was already 42? It must not. The read inside the batch evaluates `double`
- * at the intermediate value, but by the commit nothing the effect read has
- * changed, exactly as when the batch does not read `double` at all.
- *
- * Three moving parts make the behavior. The **commit**: a write outside a
- * batch, or the return of the outermost `batch`, is the only moment effects
- * run. The **last read**: each effect and computed remembers which nodes it
- * read on its last run, and only those can wake it. The **filter**: a
- * computed that re-evaluates to the same value stops the change there.
- *
- * Fresh reads. For every graph and every history of writes and batches, a
- * read of any signal or computed, inside or outside a batch, returns the
- * value recomputed from the plain signals at that moment, and `batch(fn)`
- * returns what `fn` returned. README: "Changing a
- * signal's value synchronously updates every computed and effect that depends
- * on that signal, ensuring your app state is always consistent."
- *
- * Effects run on change. For every effect and every commit, if a node it
- * read on its last run has a different value, it runs exactly once, after
- * its previous cleanup, and sees fresh values; it runs once when created;
- * its cleanup runs once when it is disposed; and it never runs inside a
- * batch or after disposal. README: "combine multiple signal writes into one
- * single update that is triggered at the end when the callback completes".
- *
- * No run without a change. For every effect and every commit, if every node
- * it read on its last run still has the value it saw, the effect does not
- * run. Test: "should not rerun an effect subscribed through a computed for a
- * no-op batch assignment".
- *
- * Lazy, memoized computeds. For every computed, its callback runs only while
- * something reads it (a read, or an effect at a commit), at most once per
- * read or commit, and never again until a plain signal it depended on has
- * changed. A reader that runs again no longer reads what it read after the
- * first node that changed, so a computed read only there does not run.
- * README: "They are lazy by default and automatically skip signals that no
- * one listens to." Test: "should not recompute dependencies out of order".
- *
- * Watched and unwatched. For every signal or computed, `watched` fires when
- * the first effect comes to depend on it, directly or through computeds, and
- * `unwatched` when the last one stops. README: "notified when the signal
- * gains its first subscriber and loses its last subscriber".
- *
- * The model keeps the plain signals' values and recomputes everything else
- * from them each time: no versions, no flags, no cache. Histories build a
- * small graph (up to 3 signals, 5 computeds over earlier nodes, 3 effects)
- * and run writes, batches with reads in the middle, nested batches, reads
- * through `.value`, `.peek()`, `valueOf`, `toJSON` and `toString`, and effect
- * creation or disposal over it. The driver records one
- * observation per phase: the value read, each effect's runs and cleanups,
- * each computed callback that ran, and each `watched` / `unwatched` call.
- * The order in which two different effects run in one commit is left free.
- *
- * Limits: effects here do not write signals, throw, or nest; computeds do
- * not throw or form cycles; values are small integers compared with `!==`.
- * `untracked`, `action`, `createModel` and `asyncComputed` are other
- * contracts.
+ * Not covered: effects that write signals, throw or nest, computeds that
+ * throw or form cycles, `untracked`, `action`, `createModel`, `asyncComputed`.
  */
 import fc from "fast-check";
 import {
@@ -90,14 +28,9 @@ import {
 	type Signal,
 } from "../src/index";
 
-// ---------------------------------------------------------------------------
-// Histories: a graph and a list of actions, as plain data.
-//
-// Node numbers: plain signals first (0 .. S-1), then computeds in order. A
-// computed refers only to earlier nodes, so every graph is acyclic. Indexes
-// in a raw history are any natural number; `resolve` folds them into range,
-// so every generated and every shrunk history is legal.
-// ---------------------------------------------------------------------------
+// Nodes are numbered: plain signals first, then computeds, which only refer
+// to earlier nodes. `resolve` folds raw indexes into range, so every generated
+// history is legal.
 
 type ComputedOp = "add" | "parity" | "pick" | "copy" | "gate" | "swap";
 type EffectOp =
@@ -243,10 +176,7 @@ const historyArbitrary: fc.Arbitrary<History> = fc.record({
 	),
 });
 
-/**
- * Folds raw indexes into range and appends a read of every node, so each
- * history ends by looking at the whole graph.
- */
+/** Folds raw indexes into range and appends a read of every node. */
 function resolve(history: History): Plan {
 	const sourceCount = history.sources.length;
 	const computeds = history.computeds.map((spec, i) => ({
@@ -311,13 +241,8 @@ function resolve(history: History): Plan {
 	};
 }
 
-// ---------------------------------------------------------------------------
-// What the driver records, and what the model expects, for each phase.
-//
-// A phase is one moment the contract speaks about: an effect being created
-// or disposed, a read, one write inside a batch, the end of an inner batch,
-// or a commit.
-// ---------------------------------------------------------------------------
+// A phase is one observed step: an effect created or disposed, a read, a
+// write inside a batch, the end of an inner batch, or a commit.
 
 type PhaseKind =
 	| "mount"
@@ -352,10 +277,8 @@ interface EffectExpectation {
 	/** The exact events this phase owes the effect. */
 	owed: Array<EffectEvent>;
 	/**
-	 * True at a commit where nothing the effect last read has changed. `owed`
-	 * is then empty, and `spurious` is the one sequence that the law "effects
-	 * run on change" still tolerates: a single extra run with fresh values.
-	 * The law "no run without a change" rejects it.
+	 * Nothing the effect last read has changed. `spurious` is the single extra
+	 * run that only the law "no run without a change" rejects.
 	 */
 	idle: boolean;
 	spurious: Array<EffectEvent>;
@@ -379,11 +302,6 @@ interface Expected {
 	phases: Array<ExpectedPhase>;
 	reached: Array<string>;
 }
-
-// ---------------------------------------------------------------------------
-// The model: the plain signals' values, and everything else recomputed from
-// them. It never reads production.
-// ---------------------------------------------------------------------------
 
 function unique(nodes: Array<number>): Array<number> {
 	return nodes.filter((node, i) => nodes.indexOf(node) === i);
@@ -415,7 +333,6 @@ function model(plan: Plan): Expected {
 		() => undefined
 	);
 
-	// Fresh reads: a node's value is a function of the plain signals alone.
 	const valueOf = (node: number): number => {
 		if (node < sourceCount) return src[node];
 		const spec = plan.computeds[node - sourceCount];
@@ -436,8 +353,7 @@ function model(plan: Plan): Expected {
 				return valueOf(spec.a) + valueOf(spec.b);
 		}
 	};
-	// The last read: the nodes a callback reads, in the order it reads them,
-	// given the values now.
+	// The nodes a callback reads, in order, given the current values.
 	const branchReads = (spec: ComputedSpec | EffectSpec): Array<number> => {
 		switch (spec.op) {
 			case "read":
@@ -483,8 +399,7 @@ function model(plan: Plan): Expected {
 		}
 	};
 	const effectReads = branchReads;
-	// `peek()` reads without depending: README, "you don't want the effect to
-	// be subscribed to that signal".
+	// `peek()` reads without depending.
 	const effectDeps = (spec: EffectSpec): Array<number> => {
 		switch (spec.op) {
 			case "peekAdd":
@@ -516,12 +431,9 @@ function model(plan: Plan): Expected {
 		nodes.filter(node => node < sourceCount);
 	const mountedDeps = () => [...mounted.values()].flatMap(entry => entry.deps);
 
-	// Lazy computeds: the computeds that the current phase reads. A reader
-	// looks again at what it read last time, in the order it read it, and
-	// stops at the first node whose value differs: from there it runs again
-	// and reads whatever the values now lead it to. A computed that is only
-	// read after that point is not read in this phase. Test: "should not
-	// recompute dependencies out of order".
+	// A reader re-checks what it read last time, in order, and runs again from
+	// the first changed node. Computeds it only read after that node are not
+	// demanded (test: "should not recompute dependencies out of order").
 	let demanded = new Set<number>();
 	const lookAgain = (deps: Array<number>, seen: Array<number>): boolean => {
 		for (let i = 0; i < deps.length; i++) {
@@ -580,7 +492,6 @@ function model(plan: Plan): Expected {
 		value,
 	});
 
-	// Effects run on change: an effect runs once when it is created.
 	const mount = (index: number) => {
 		const spec = plan.effects[index];
 		effectReads(spec).forEach(demand);
@@ -598,7 +509,7 @@ function model(plan: Plan): Expected {
 			],
 		});
 	};
-	// Its cleanup runs once when it is disposed (`subscribe` has no cleanup).
+	// `subscribe` has no cleanup.
 	const dispose = (index: number) => {
 		const spec = plan.effects[index];
 		const entry = mounted.get(index)!;
@@ -621,8 +532,6 @@ function model(plan: Plan): Expected {
 		push("read", { read: via === "toString" ? String(value) : value });
 	};
 
-	// The commit: each effect whose last read changed runs once, after its
-	// cleanup; every other effect stays quiet.
 	let settled = src.slice();
 	const commit = (
 		changed: Array<number>,
@@ -737,11 +646,6 @@ function model(plan: Plan): Expected {
 	}
 	return { phases, reached: [...reached] };
 }
-
-// ---------------------------------------------------------------------------
-// The driver: builds the graph with the real `signal`, `computed`, `effect`
-// and `subscribe`, runs the actions, and records one observation per phase.
-// ---------------------------------------------------------------------------
 
 function driver(
 	plan: Plan,
@@ -914,8 +818,7 @@ function driver(
 					break;
 				}
 				case "batch": {
-					// `batch` returns what its callback returned; the callback
-					// returns how many writes it made.
+					// The callback returns its number of writes, to check what `batch` returns.
 					const returned = batch(() => {
 						if (action.nested) {
 							const inner = batch(() => {
@@ -932,17 +835,12 @@ function driver(
 				}
 			}
 		}
-		// Release what the history created. Events after this are not observed.
 		for (const stop of disposers.values()) stop();
 	} catch (error) {
-		// A throw is an observation, so the check can reject it by name.
+		// Recorded so the checks can reject it.
 		observe("error", String(error));
 	}
 }
-
-// ---------------------------------------------------------------------------
-// The checks: one per law, each over the same observations.
-// ---------------------------------------------------------------------------
 
 const FRESH_READS = "fresh reads";
 const RUN_ON_CHANGE = "effects run on change";
@@ -958,11 +856,7 @@ function observedPhases(
 		.map(observation => observation.value as ObservedPhase);
 }
 
-/**
- * Every law promises that a legal history does not throw, and every check
- * reads phase `i` of the trace against phase `i` of the model. So each check
- * first rejects a recorded throw, and a trace whose phases do not line up.
- */
+/** Rejects a recorded throw, and a trace that doesn't line up with the model. */
 function misaligned(
 	observations: ReadonlyArray<Observation>,
 	expected: Expected,
@@ -1021,8 +915,7 @@ function checkRunOnChange(
 		for (let index = 0; index < plan.effects.length; index++) {
 			const got = eventsOf(phases[i], index);
 			const mine = want.effects.find(entry => entry.effect === index);
-			// An effect the phase says nothing about owes no event: it is not
-			// created yet, already disposed, or this is not a commit.
+			// No entry means the effect owes nothing in this phase.
 			const owed = mine?.owed ?? [];
 			if (mine?.idle && got.length > 0) {
 				const bad = differs(
@@ -1074,12 +967,9 @@ function checkNoRunWithoutChange(
 }
 
 /**
- * The model says which computeds something reads in each phase, and which
- * plain signals changed. Whether a computed's callback may run also depends
- * on when it last ran, which only the trace knows, so this check walks the
- * trace: a callback may run when its computed is read in this phase, has not
- * run in it yet, and either never ran or has seen one of the plain signals
- * it depended on change since.
+ * A callback may run when its computed is demanded in this phase, has not
+ * run in it yet, and either never ran or a signal it depended on changed
+ * since. Only the trace knows when it last ran, so this walks the trace.
  */
 function checkLazyMemo(
 	plan: Plan,
@@ -1131,9 +1021,8 @@ function checkLazyMemo(
 }
 
 /**
- * Two effects may hand a node over in either order inside one commit, so a
- * node may be released and taken again. Each callback must still be a real
- * change, and the node must end the phase as the model says.
+ * Effects may hand a node over in either order within a commit, so only
+ * real transitions and the state at the end of each phase are checked.
  */
 function checkWatched(
 	plan: Plan,
@@ -1144,8 +1033,7 @@ function checkWatched(
 	if (bad) return bad;
 	const phases = observedPhases(observations);
 	const watched = new Set<number>();
-	// Nodes created without the callbacks have nothing to report: the history
-	// still has to run without a throw, which the lines above checked.
+	// Without callbacks there is nothing to compare.
 	const nodeCount = plan.callbacks
 		? plan.sources.length + plan.computeds.length
 		: 0;
@@ -1176,10 +1064,6 @@ function checkWatched(
 	}
 	return pass;
 }
-
-// ---------------------------------------------------------------------------
-// Constructed histories: each edge the laws depend on, reached on every run.
-// ---------------------------------------------------------------------------
 
 const add = (a: number, b: number): ComputedSpec => ({ op: "add", a, b, c: 0 });
 const parity = (a: number): ComputedSpec => ({ op: "parity", a, b: 0, c: 0 });
@@ -1248,7 +1132,6 @@ const histories = {
 	],
 	constructed: [
 		{
-			// README, `batch(fn)`: two writes, one run of the effect.
 			name: "two writes in a batch reach an effect through a computed",
 			enters: ["rerun"],
 			build: (): History => ({
@@ -1260,8 +1143,6 @@ const histories = {
 			}),
 		},
 		{
-			// Test: "should not recompute if the effect has been notified about
-			// changes, but no direct dependency has actually changed".
 			name: "a computed that keeps its value stops the change",
 			enters: ["filtered"],
 			build: (): History => ({
@@ -1273,8 +1154,6 @@ const histories = {
 			}),
 		},
 		{
-			// Test: "should not rerun an effect subscribed through a computed for
-			// a no-op batch assignment".
 			name: "a batch that puts a signal back",
 			enters: ["batch-revert"],
 			build: (): History => ({
@@ -1286,7 +1165,6 @@ const histories = {
 			}),
 		},
 		{
-			// README, `batch(fn)`: "Logs: 2, despite being inside batch".
 			name: "a watched computed is read inside a batch",
 			enters: ["read-in-batch", "rerun"],
 			build: (): History => ({
@@ -1298,7 +1176,6 @@ const histories = {
 			}),
 		},
 		{
-			// The same test, with one read of the computed inside the batch.
 			name: "a watched computed is read inside a batch that puts its signal back",
 			enters: ["read-in-reverted-batch", "read-in-batch", "batch-revert"],
 			build: (): History => ({
@@ -1310,7 +1187,6 @@ const histories = {
 			}),
 		},
 		{
-			// Test: "should support lazy branches".
 			name: "a computed switches the branch it reads",
 			enters: ["switch", "rerun"],
 			build: (): History => ({
@@ -1322,9 +1198,6 @@ const histories = {
 			}),
 		},
 		{
-			// Test: "should not recompute dependencies out of order". The effect
-			// reads signal 0, then signal 1, then the computed; once signal 0
-			// turns even it reads neither, so the computed must not run.
 			name: "an effect stops reading a computed that also changed",
 			enters: ["switch", "rerun"],
 			build: (): History => ({
@@ -1341,8 +1214,6 @@ const histories = {
 			}),
 		},
 		{
-			// A computed that reads a signal, a computed over that signal, and
-			// drops both again, with no callbacks on the nodes.
 			name: "a computed gains and drops two dependencies at once",
 			enters: ["switch", "rerun"],
 			build: (): History => ({
@@ -1354,8 +1225,6 @@ const histories = {
 			}),
 		},
 		{
-			// Nothing watches these computeds: one drops the other, and reads
-			// alone keep both correct.
 			name: "an unwatched computed drops a computed it read",
 			enters: ["switch"],
 			build: (): History => ({
@@ -1373,7 +1242,6 @@ const histories = {
 			}),
 		},
 		{
-			// The same three nodes read in another order on the next run.
 			name: "an effect reads its dependencies in a new order",
 			enters: ["switch", "rerun"],
 			build: (): History => ({
@@ -1388,8 +1256,6 @@ const histories = {
 			}),
 		},
 		{
-			// README, `batch(fn)`: "Batches can be nested and updates will be
-			// flushed when the outermost batch call completes."
 			name: "a nested batch waits for the outer one",
 			enters: ["nested", "rerun"],
 			build: (): History => ({
@@ -1401,7 +1267,6 @@ const histories = {
 			}),
 		},
 		{
-			// README, `effect(fn)`: "Logs: cleanup 1" on dispose, then nothing.
 			name: "a disposed effect cleans up once and stays quiet",
 			enters: ["dispose", "rerun"],
 			build: (): History => ({
@@ -1457,9 +1322,7 @@ oracleProperty({
 	reached: reachedStates,
 	driver,
 	check: checkFreshReads,
-	// A nested `batch` only joins the outer one, and a second read of an
-	// unchanged computed returns at once: both are shortcuts that change no
-	// value, so the law that holds them is a bound on work.
+	// Shortcuts that change no value can only be held by a bound on work.
 	work: { ratio: 1 },
 	calibrations: [
 		{
