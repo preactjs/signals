@@ -46,7 +46,13 @@ function endBatch() {
 
 	let error: unknown;
 	let hasError = false;
-	reconcileBatchSnapshots();
+	for (
+		let snapshot = batchSnapshots;
+		snapshot !== undefined;
+		snapshot = snapshot._next
+	) {
+		reconcileBatchSnapshot(snapshot);
+	}
 
 	while (batchedEffect !== undefined) {
 		let effect: Effect | undefined = batchedEffect;
@@ -74,7 +80,9 @@ function endBatch() {
 	}
 	batchIteration = 0;
 	// Computeds reconcile lazily during the flush, so release snapshots after it.
-	batchSnapshots = undefined;
+	for (; batchSnapshots !== undefined; batchSnapshots = batchSnapshots._next) {
+		batchSnapshots._source._batchSnapshot = undefined;
+	}
 	batchDepth--;
 
 	if (hasError) {
@@ -98,7 +106,6 @@ function batch<T>(fn: () => T): T {
 	if (batchDepth > 0) {
 		return fn();
 	}
-	currentBatchSnapshotVersion = ++batchSnapshotVersion;
 	/*@__INLINE__**/ startBatch();
 	try {
 		return fn();
@@ -154,8 +161,6 @@ type BatchSnapshot = {
 	_next?: BatchSnapshot;
 };
 
-let batchSnapshotVersion = 0;
-let currentBatchSnapshotVersion = 0;
 let batchSnapshots: BatchSnapshot | undefined = undefined;
 
 // A global version number for signals, used for fast-pathing repeated
@@ -168,9 +173,8 @@ function recordBatchSnapshot(source: Signal) {
 		return;
 	}
 
-	if (source._batchSnapshotVersion !== currentBatchSnapshotVersion) {
-		source._batchSnapshotVersion = currentBatchSnapshotVersion;
-		batchSnapshots = {
+	if (source._batchSnapshot === undefined) {
+		batchSnapshots = source._batchSnapshot = {
 			_source: source,
 			_value: source._value,
 			_version: source._version,
@@ -179,33 +183,31 @@ function recordBatchSnapshot(source: Signal) {
 	}
 }
 
-function reconcileBatchSnapshots(target?: Signal) {
-	let snapshots = batchSnapshots;
-
-	while (snapshots !== undefined) {
-		const source = snapshots._source;
-		if (
-			(target === undefined || source === target) &&
-			source._value === snapshots._value
+function reconcileBatchSnapshot(snapshot: BatchSnapshot) {
+	const source = snapshot._source;
+	// An error thrown by a computed is not a value it got back to.
+	if (
+		source._value === snapshot._value &&
+		!((source as Computed)._flags & HAS_ERROR)
+	) {
+		// The value was reverted to its pre-batch state. Version numbers must
+		// stay monotonic: a lazy computed may have observed an intermediate
+		// version during the batch, and rolling the version back would let a
+		// future write re-mint that observed number for a different value,
+		// making the computed treat it as unchanged forever. Instead,
+		// fast-forward subscribers that last saw the pre-batch version so
+		// they skip recomputing for the no-op change.
+		for (
+			let node = source._targets;
+			node !== undefined;
+			node = node._nextTarget
 		) {
-			// The value was reverted to its pre-batch state. Version numbers must
-			// stay monotonic: a lazy computed may have observed an intermediate
-			// version during the batch, and rolling the version back would let a
-			// future write re-mint that observed number for a different value,
-			// making the computed treat it as unchanged forever. Instead,
-			// fast-forward subscribers that last saw the pre-batch version so
-			// they skip recomputing for the no-op change.
-			for (
-				let node = source._targets;
-				node !== undefined;
-				node = node._nextTarget
-			) {
-				if (node._version === snapshots._version) {
-					node._version = source._version;
-				}
+			if (node._version === snapshot._version) {
+				node._version = source._version;
 			}
 		}
-		snapshots = snapshots._next;
+		// The source can leave this value and come back to it again.
+		snapshot._version = source._version;
 	}
 }
 
@@ -319,7 +321,7 @@ declare class Signal<T = any> {
 	_targets?: Node;
 
 	/** @internal */
-	_batchSnapshotVersion: number;
+	_batchSnapshot?: BatchSnapshot;
 
 	constructor(value?: T, options?: SignalOptions<T>);
 
@@ -374,7 +376,7 @@ function Signal(this: Signal, value?: unknown, options?: SignalOptions) {
 	this._version = 0;
 	this._node = undefined;
 	this._targets = undefined;
-	this._batchSnapshotVersion = 0;
+	this._batchSnapshot = undefined;
 	this._watched = options?.watched;
 	this._unwatched = options?.unwatched;
 	this.name = options?.name;
@@ -518,9 +520,9 @@ function needsToRecompute(target: Computed | Effect): boolean {
 			// If the dependency has definitely been updated since its version number
 			// was observed, then we need to recompute. This first check is not strictly
 			// necessary for correctness, but allows us to skip the refresh call if the
-			// dependency has already been updated. Not while a batch holds snapshots:
-			// a computed read inside it may refresh back to the value this target saw.
-			(batchSnapshots === undefined &&
+			// dependency has already been updated. Not for a computed read inside the
+			// current batch: it may refresh back to the value this target saw.
+			(node._source._batchSnapshot === undefined &&
 				node._source._version !== node._version) ||
 			// Refresh the dependency. If there's something blocking the refresh (e.g. a
 			// dependency cycle), then we need to recompute.
@@ -696,8 +698,8 @@ Computed.prototype._refresh = function () {
 			this._value = value;
 			this._flags &= ~HAS_ERROR;
 			this._version++;
-			if (this._batchSnapshotVersion === currentBatchSnapshotVersion) {
-				reconcileBatchSnapshots(this);
+			if (this._batchSnapshot !== undefined) {
+				reconcileBatchSnapshot(this._batchSnapshot);
 			}
 		}
 	} catch (err) {
