@@ -1287,6 +1287,19 @@ const histories = {
 			}),
 		},
 		{
+			name: "a watched computed is read while its signal leaves and comes back twice",
+			enters: ["read-in-reverted-batch"],
+			build: after({
+				callbacks: true,
+				sources: [0],
+				computeds: [copy(0)],
+				effects: [watcher(1)],
+				actions: [
+					inBatch([put(0, 1, 1), put(0, 0, 1), put(0, 1, 1), put(0, 0, 1)]),
+				],
+			}),
+		},
+		{
 			name: "a computed switches the branch it reads",
 			enters: ["switch", "rerun"],
 			build: after({
