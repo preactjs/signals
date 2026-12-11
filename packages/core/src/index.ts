@@ -73,6 +73,9 @@ function endBatch() {
 		}
 	}
 	batchIteration = 0;
+	// Computeds reconcile their snapshots lazily while the effects flush, so
+	// the snapshots are only released once the flush is done.
+	batchSnapshots = undefined;
 	batchDepth--;
 
 	if (hasError) {
@@ -177,13 +180,15 @@ function recordBatchSnapshot(source: Signal) {
 	}
 }
 
-function reconcileBatchSnapshots() {
+function reconcileBatchSnapshots(target?: Signal) {
 	let snapshots = batchSnapshots;
-	batchSnapshots = undefined;
 
 	while (snapshots !== undefined) {
 		const source = snapshots._source;
-		if (source._value === snapshots._value) {
+		if (
+			(target === undefined || source === target) &&
+			source._value === snapshots._value
+		) {
 			// The value was reverted to its pre-batch state. Version numbers must
 			// stay monotonic: a lazy computed may have observed an intermediate
 			// version during the batch, and rolling the version back would let a
@@ -514,8 +519,11 @@ function needsToRecompute(target: Computed | Effect): boolean {
 			// If the dependency has definitely been updated since its version number
 			// was observed, then we need to recompute. This first check is not strictly
 			// necessary for correctness, but allows us to skip the refresh call if the
-			// dependency has already been updated.
-			node._source._version !== node._version ||
+			// dependency has already been updated. While a batch holds snapshots, a
+			// computed that was read inside the batch may still get back to the value
+			// this target saw, which only its refresh can tell.
+			(batchSnapshots === undefined &&
+				node._source._version !== node._version) ||
 			// Refresh the dependency. If there's something blocking the refresh (e.g. a
 			// dependency cycle), then we need to recompute.
 			!node._source._refresh() ||
@@ -671,6 +679,13 @@ Computed.prototype._refresh = function () {
 		return true;
 	}
 
+	// A read inside a batch can move this computed to an intermediate value.
+	// Remember what its subscribers saw, so that getting back to that value
+	// before they look again is not a change for them.
+	if (this._version > 0 && !(this._flags & HAS_ERROR)) {
+		recordBatchSnapshot(this);
+	}
+
 	const prevContext = evalContext;
 	try {
 		prepareSources(this);
@@ -684,6 +699,9 @@ Computed.prototype._refresh = function () {
 			this._value = value;
 			this._flags &= ~HAS_ERROR;
 			this._version++;
+			if (this._batchSnapshotVersion === currentBatchSnapshotVersion) {
+				reconcileBatchSnapshots(this);
+			}
 		}
 	} catch (err) {
 		this._value = err;
