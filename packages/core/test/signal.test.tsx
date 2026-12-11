@@ -935,6 +935,158 @@ describe("effect()", () => {
 		expect(spy).not.toHaveBeenCalled();
 	});
 
+	it("should not rerun an effect subscribed through a computed that is read during a no-op batch", () => {
+		const foo = signal(42);
+		const double = computed(() => foo.value * 2);
+		const spy = vi.fn(() => {
+			double.value;
+		});
+
+		effect(spy);
+		expect(spy).toHaveBeenCalledOnce();
+		spy.mockClear();
+
+		batch(() => {
+			foo.value = 0;
+			expect(double.value).toBe(0);
+			foo.value = 42;
+		});
+		expect(spy).not.toHaveBeenCalled();
+
+		batch(() => {
+			foo.value = 1;
+			expect(double.peek()).toBe(2);
+			foo.value = 42;
+		});
+		expect(spy).not.toHaveBeenCalled();
+
+		// A real change still gets through afterwards.
+		foo.value = 1;
+		expect(spy).toHaveBeenCalledOnce();
+		expect(double.value).toBe(2);
+	});
+
+	it("should not rerun an effect subscribed through a chain of computeds that is read during a no-op batch", () => {
+		const foo = signal(1);
+		const other = signal(1);
+		const double = computed(() => foo.value * 2);
+		const plusOne = computed(() => double.value + 1);
+		const spy = vi.fn(() => {
+			plusOne.value;
+		});
+		const otherSpy = vi.fn(() => {
+			other.value;
+		});
+
+		effect(spy);
+		effect(otherSpy);
+		spy.mockClear();
+		otherSpy.mockClear();
+
+		batch(() => {
+			foo.value = 2;
+			expect(plusOne.value).toBe(5);
+			foo.value = 1;
+			// An unrelated change in the same batch still flushes.
+			other.value = 2;
+		});
+
+		expect(spy).not.toHaveBeenCalled();
+		expect(otherSpy).toHaveBeenCalledOnce();
+	});
+
+	it("should rerun an effect when a computed read during a batch ends on a new value", () => {
+		const foo = signal(1);
+		const double = computed(() => foo.value * 2);
+		const seen: number[] = [];
+		const spy = vi.fn(() => {
+			seen.push(double.value);
+		});
+
+		effect(spy);
+		spy.mockClear();
+
+		batch(() => {
+			foo.value = 2;
+			expect(double.value).toBe(4);
+			foo.value = 3;
+		});
+
+		expect(spy).toHaveBeenCalledOnce();
+		expect(seen).toEqual([2, 6]);
+	});
+
+	it("should not rerun an effect when a computed read during a batch throws and then recovers to the same value", () => {
+		const foo = signal(1);
+		const double = computed(() => {
+			if (foo.value === 0) throw new Error("zero");
+			return foo.value * 2;
+		});
+		const spy = vi.fn(() => {
+			double.value;
+		});
+
+		effect(spy);
+		spy.mockClear();
+
+		batch(() => {
+			foo.value = 0;
+			expect(() => double.value).toThrow("zero");
+			foo.value = 1;
+		});
+
+		expect(spy).not.toHaveBeenCalled();
+		expect(double.value).toBe(2);
+	});
+
+	it("should not rerun an effect when a computed read during a batch reverts more than once", () => {
+		const foo = signal(0);
+		const copy = computed(() => foo.value);
+		const spy = vi.fn(() => {
+			copy.value;
+		});
+
+		effect(spy);
+		spy.mockClear();
+
+		batch(() => {
+			for (const value of [1, 0, 1, 0]) {
+				foo.value = value;
+				expect(copy.value).toBe(value);
+			}
+		});
+
+		expect(spy).not.toHaveBeenCalled();
+	});
+
+	it("should notice a computed that throws the value it returned before a batch", () => {
+		const fails = signal(false);
+		const token = {};
+		const child = computed(() => {
+			if (fails.value) throw token;
+			return token;
+		});
+		const label = computed(() => {
+			try {
+				child.value;
+				return "ok";
+			} catch {
+				return "error";
+			}
+		});
+		const seen: string[] = [];
+		effect(() => {
+			seen.push(label.value);
+		});
+
+		batch(() => {
+			fails.value = true;
+			expect(() => child.value).toThrow();
+		});
+
+		expect(seen).toEqual(["ok", "error"]);
+	});
+
 	it("should keep unsubscribed computeds coherent when they are read during a reverted batch", () => {
 		const foo = signal("A");
 		const double = computed(() => foo.value + "!");
