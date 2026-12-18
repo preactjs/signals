@@ -41,6 +41,10 @@ jobs:
       - name: Tests
         run: pnpm test && pnpm test:devtools-ui
 
+      - name: Formal verification
+        working-directory: packages/core
+        run: pnpm test:oracles
+
       - name: Test production build
         run: pnpm test:minify
 
