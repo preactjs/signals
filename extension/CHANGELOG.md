@@ -1,5 +1,12 @@
 # preact-signals-devtools
 
+## 1.1.28
+
+### Patch Changes
+
+- Updated dependencies [[`066a541`](https://github.com/preactjs/signals/commit/066a541478966e6dacab3a3f7b2e9316605eb7a1)]:
+  - @preact/signals-core@1.15.1
+
 ## 1.1.27
 
 ### Patch Changes
