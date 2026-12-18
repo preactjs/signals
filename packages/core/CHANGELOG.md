@@ -1,5 +1,11 @@
 # @preact/signals-core
 
+## 1.15.1
+
+### Patch Changes
+
+- [#1018](https://github.com/preactjs/signals/pull/1018) [`066a541`](https://github.com/preactjs/signals/commit/066a541478966e6dacab3a3f7b2e9316605eb7a1) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Don't re-run an effect after a batch that puts its signals back to their previous values when a computed the effect depends on was read inside that batch.
+
 ## 1.15.0
 
 ### Minor Changes
