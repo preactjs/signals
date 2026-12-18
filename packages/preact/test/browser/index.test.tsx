@@ -15,7 +15,7 @@ import {
 	createContext,
 	Component,
 } from "preact";
-import type { ComponentChildren, FunctionComponent, VNode } from "preact";
+import type { ComponentChildren, FunctionComponent, JSX, VNode } from "preact";
 import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import { setupRerender, act } from "preact/test-utils";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
@@ -715,6 +715,74 @@ describe("@preact/signals", () => {
 			// ensure the component was never re-rendered: (even after a tick)
 			await sleep();
 			expect(spy).not.toHaveBeenCalled();
+		});
+
+		it("should diff object style signals without rerendering", async () => {
+			const style = signal<JSX.CSSProperties>({
+				left: 10,
+				opacity: 0.5,
+				backgroundColor: "red",
+				"--accent": "red",
+			});
+			const spy = vi.fn();
+			function Wrap() {
+				spy();
+				return <div style={style} />;
+			}
+			render(<Wrap />, scratch);
+
+			const div = scratch.firstChild as HTMLDivElement;
+			expect(div.style.left).to.equal("10px");
+			expect(div.style.opacity).to.equal("0.5");
+			expect(div.style.backgroundColor).to.equal("red");
+			expect(div.style.getPropertyValue("--accent")).to.equal("red");
+			div.style.display = "block";
+			spy.mockClear();
+
+			act(() => {
+				style.value = { left: 20, opacity: 0.75, "--accent": 2 };
+			});
+
+			expect(div.style.left).to.equal("20px");
+			expect(div.style.opacity).to.equal("0.75");
+			expect(div.style.backgroundColor).to.equal("");
+			expect(div.style.getPropertyValue("--accent")).to.equal("2");
+			expect(div.style.display).to.equal("block");
+			act(() => {
+				style.value = { left: 30, "--accent": null };
+			});
+			expect(div.style.left).to.equal("30px");
+			expect(div.style.opacity).to.equal("");
+			expect(div.style.getPropertyValue("--accent")).to.equal("");
+			await sleep();
+			expect(spy).not.toHaveBeenCalled();
+		});
+
+		it("should switch between string, object, and unset style signals", () => {
+			const style = signal<string | JSX.CSSProperties | undefined>("top: 10px");
+			function Wrap() {
+				return <svg style={style} />;
+			}
+			render(<Wrap />, scratch);
+			const svg = scratch.firstChild as SVGSVGElement;
+			expect(svg.style.top).to.equal("10px");
+
+			act(() => {
+				style.value = { left: 20 };
+			});
+			expect(svg.style.top).to.equal("");
+			expect(svg.style.left).to.equal("20px");
+
+			act(() => {
+				style.value = "top: 30px";
+			});
+			expect(svg.style.top).to.equal("30px");
+			expect(svg.style.left).to.equal("");
+
+			act(() => {
+				style.value = undefined;
+			});
+			expect(svg.style.cssText).to.equal("");
 		});
 
 		it("should set updated signal prop values at most once", async () => {
