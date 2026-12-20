@@ -132,27 +132,28 @@ const rule = {
 			},
 
 			// The awaited operand is evaluated before the function suspends.
-			"AwaitExpression:exit"() {
+			"AwaitExpression:exit"(node) {
 				const scope = currentScope();
-				if (scope?.isAsync) scope.hasSeenAwait = true;
+				if (
+					scope?.isAsync &&
+					(!scope.forAwaitIterable || isWithin(node, scope.forAwaitIterable))
+				) {
+					scope.hasSeenAwait = true;
+				}
 			},
 
 			ForOfStatement(node) {
-				// The iterable of a `for await` is evaluated before its first await.
+				// Visitors see the binding before the iterable, but the binding
+				// is evaluated after the first iteration has awaited a value.
 				const scope = currentScope();
-				// An earlier for-await in this function has already suspended.
-				if (scope?.forAwaitIterable) {
-					scope.hasSeenAwait = true;
-					scope.forAwaitIterable = null;
-				}
 				if (node.await && scope?.isAsync && !scope.hasSeenAwait) {
 					scope.forAwaitIterable = node.right;
 				}
 			},
 
-			"ForOfStatement:exit"(node) {
+			"ForOfStatement > *:exit"(node) {
 				const scope = currentScope();
-				if (node.await && scope?.isAsync) {
+				if (node === scope?.forAwaitIterable) {
 					scope.hasSeenAwait = true;
 					scope.forAwaitIterable = null;
 				}
@@ -160,14 +161,14 @@ const rule = {
 
 			MemberExpression(node) {
 				const scope = currentScope();
+				if (!scope?.isAsync) return;
+				const { forAwaitIterable, hasSeenAwait } = scope;
 				if (
-					scope?.forAwaitIterable &&
-					!isWithin(node, scope.forAwaitIterable)
+					!hasSeenAwait &&
+					(!forAwaitIterable || isWithin(node, forAwaitIterable))
 				) {
-					scope.hasSeenAwait = true;
-					scope.forAwaitIterable = null;
+					return;
 				}
-				if (!scope?.isAsync || !scope.hasSeenAwait) return;
 
 				if (
 					node.property.type === "Identifier" &&

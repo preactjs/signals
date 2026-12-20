@@ -169,6 +169,40 @@ describe("no-value-after-await", () => {
 					       }`,
 					errors: [{ messageId: "valueAfterAwait", line: 5 }],
 				},
+				// The binding default runs after the iterable is read and the loop awaits
+				{
+					code: `import { signal } from "@preact/signals-core";
+					       const url = signal("/api");
+					       const fallback = signal("missing");
+					       async function run() {
+					         for await (const [chunk = fallback.value] of
+					           stream(url.value)) {
+					           console.log(chunk);
+					         }
+					       }`,
+					errors: [{ messageId: "valueAfterAwait", line: 5 }],
+				},
+				{
+					code: `import { signal } from "@preact/signals-core";
+					       const url = signal("/api");
+					       async function run() {
+					         for await (const [chunk = await getFallback()] of stream(url.value)) {
+					           console.log(url.value, chunk);
+					         }
+					       }`,
+					errors: [{ messageId: "valueAfterAwait", line: 5 }],
+				},
+				// An explicit await within the iterable still ends tracking
+				{
+					code: `import { signal } from "@preact/signals-core";
+					       const url = signal("/api");
+					       async function run() {
+					         for await (const chunk of stream(await connect(), url.value)) {
+					           use(chunk);
+					         }
+					       }`,
+					errors: [{ messageId: "valueAfterAwait", line: 4 }],
+				},
 				// Read in the iterable of a later for-await loop
 				{
 					code: `import { signal } from "@preact/signals-core";
