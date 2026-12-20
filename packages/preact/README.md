@@ -176,6 +176,8 @@ function Counter() {
 
 To opt into this optimization, simply pass the signal directly instead of accessing the `.value` property.
 
+A `PureComponent` from `preact/compat` can skip a render when a signal read through `.value` changes but its props and state stay the same. Use a function component when those signal reads need to trigger renders.
+
 #### Attribute optimization (experimental)
 
 We can also pass signals directly as an attribute to an HTML element node.
