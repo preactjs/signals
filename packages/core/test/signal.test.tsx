@@ -1404,6 +1404,26 @@ describe("computed()", () => {
 		expect(() => a.value).to.throw(/Cycle detected/);
 	});
 
+	it("should clear RUNNING when a dependency refresh throws", () => {
+		const source = signal(1);
+		const dependency = computed(() => source.value);
+		const derived = computed(() => dependency.value * 2);
+		expect(derived.value).to.equal(2);
+
+		const internals = dependency as any;
+		const refresh = internals._refresh;
+		internals._refresh = () => {
+			throw new Error("boom");
+		};
+
+		source.value = 2;
+		expect(() => derived.value).to.throw("boom");
+
+		internals._refresh = refresh;
+		expect(() => derived.value).not.to.throw(/Cycle detected/);
+		expect(derived.value).to.equal(4);
+	});
+
 	it("should not allow a computed signal to become a direct dependency of itself", () => {
 		const spy = vi.fn(() => {
 			try {
@@ -2420,6 +2440,35 @@ describe("batch/transaction", () => {
 
 		expect(spy1).toHaveBeenCalledOnce();
 		expect(spy2).toHaveBeenCalledOnce();
+	});
+
+	it("restores batch depth when needsToRecompute throws during flush", () => {
+		const source = signal(0);
+		const doubled = computed(() => source.value * 2);
+		let observed = -1;
+		effect(() => {
+			observed = doubled.value;
+		});
+		expect(observed).to.equal(0);
+
+		const internals = doubled as any;
+		const refresh = internals._refresh;
+		let shouldThrow = true;
+		internals._refresh = function () {
+			const result = refresh.call(this);
+			if (shouldThrow) {
+				shouldThrow = false;
+				throw new Error("boom");
+			}
+			return result;
+		};
+
+		expect(() => {
+			source.value = 1;
+		}).to.throw("boom");
+
+		source.value = 2;
+		expect(observed).to.equal(4);
 	});
 
 	it("should run effect's first run immediately even inside a batch", () => {
