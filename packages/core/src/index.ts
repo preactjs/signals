@@ -46,44 +46,50 @@ function endBatch() {
 
 	let error: unknown;
 	let hasError = false;
-	for (
-		let snapshot = batchSnapshots;
-		snapshot !== undefined;
-		snapshot = snapshot._next
-	) {
-		reconcileBatchSnapshot(snapshot);
-	}
+	try {
+		for (
+			let snapshot = batchSnapshots;
+			snapshot !== undefined;
+			snapshot = snapshot._next
+		) {
+			reconcileBatchSnapshot(snapshot);
+		}
 
-	while (batchedEffect !== undefined) {
-		let effect: Effect | undefined = batchedEffect;
-		batchedEffect = undefined;
+		while (batchedEffect !== undefined) {
+			let effect: Effect | undefined = batchedEffect;
+			batchedEffect = undefined;
 
-		batchIteration++;
+			batchIteration++;
 
-		while (effect !== undefined) {
-			const next: Effect | undefined = effect._nextBatchedEffect;
-			effect._nextBatchedEffect = undefined;
-			effect._flags &= ~NOTIFIED;
+			while (effect !== undefined) {
+				const next: Effect | undefined = effect._nextBatchedEffect;
+				effect._nextBatchedEffect = undefined;
+				effect._flags &= ~NOTIFIED;
 
-			if (!(effect._flags & DISPOSED) && needsToRecompute(effect)) {
-				try {
-					effect._callback();
-				} catch (err) {
-					if (!hasError) {
-						error = err;
-						hasError = true;
+				if (!(effect._flags & DISPOSED) && needsToRecompute(effect)) {
+					try {
+						effect._callback();
+					} catch (err) {
+						if (!hasError) {
+							error = err;
+							hasError = true;
+						}
 					}
 				}
+				effect = next;
 			}
-			effect = next;
+		}
+	} finally {
+		batchIteration = 0;
+		try {
+			// Computeds reconcile lazily during the flush, so release snapshots after it.
+			for (; batchSnapshots !== undefined; batchSnapshots = batchSnapshots._next) {
+				batchSnapshots._source._batchSnapshot = undefined;
+			}
+		} finally {
+			batchDepth--;
 		}
 	}
-	batchIteration = 0;
-	// Computeds reconcile lazily during the flush, so release snapshots after it.
-	for (; batchSnapshots !== undefined; batchSnapshots = batchSnapshots._next) {
-		batchSnapshots._source._batchSnapshot = undefined;
-	}
-	batchDepth--;
 
 	if (hasError) {
 		throw error;
@@ -669,48 +675,55 @@ Computed.prototype._refresh = function () {
 	if (this._globalVersion === globalVersion) {
 		return true;
 	}
+	const prevGlobalVersion = this._globalVersion;
 	this._globalVersion = globalVersion;
 
 	// Mark this computed signal running before checking the dependencies for value
 	// changes, so that the RUNNING flag can be used to notice cyclical dependencies.
 	this._flags |= RUNNING;
-	if (this._version > 0 && !needsToRecompute(this)) {
-		this._flags &= ~RUNNING;
-		return true;
-	}
-
-	// Snapshot before re-evaluating inside a batch, so that returning to this
-	// value is not a change for subscribers.
-	if (this._version > 0 && !(this._flags & HAS_ERROR)) {
-		recordBatchSnapshot(this);
-	}
-
-	const prevContext = evalContext;
 	try {
-		prepareSources(this);
-		evalContext = this;
-		const value = this._fn();
-		if (
-			this._flags & HAS_ERROR ||
-			this._value !== value ||
-			this._version === 0
-		) {
-			this._value = value;
-			this._flags &= ~HAS_ERROR;
-			this._version++;
-			if (this._batchSnapshot !== undefined) {
-				reconcileBatchSnapshot(this._batchSnapshot);
-			}
+		if (this._version > 0 && !needsToRecompute(this)) {
+			return true;
 		}
+
+		// Snapshot before re-evaluating inside a batch, so that returning to this
+		// value is not a change for subscribers.
+		if (this._version > 0 && !(this._flags & HAS_ERROR)) {
+			recordBatchSnapshot(this);
+		}
+
+		const prevContext = evalContext;
+		try {
+			prepareSources(this);
+			evalContext = this;
+			const value = this._fn();
+			if (
+				this._flags & HAS_ERROR ||
+				this._value !== value ||
+				this._version === 0
+			) {
+				this._value = value;
+				this._flags &= ~HAS_ERROR;
+				this._version++;
+				if (this._batchSnapshot !== undefined) {
+					reconcileBatchSnapshot(this._batchSnapshot);
+				}
+			}
+		} catch (err) {
+			this._value = err;
+			this._flags |= HAS_ERROR;
+			this._version++;
+		} finally {
+			evalContext = prevContext;
+		}
+		cleanupSources(this);
+		return true;
 	} catch (err) {
-		this._value = err;
-		this._flags |= HAS_ERROR;
-		this._version++;
+		this._globalVersion = prevGlobalVersion;
+		throw err;
+	} finally {
+		this._flags &= ~RUNNING;
 	}
-	evalContext = prevContext;
-	cleanupSources(this);
-	this._flags &= ~RUNNING;
-	return true;
 };
 
 Computed.prototype._subscribe = function (node) {
