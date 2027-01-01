@@ -1,3 +1,4 @@
+import { signal } from "../../../core/src/index";
 import { describe, it, expect } from "vitest";
 import { transformSync } from "@babel/core";
 import prettier from "prettier";
@@ -136,7 +137,7 @@ describe("Preact Signals Babel Transform", () => {
 
 			const expectedOutput = `
 				function MyComponent() {
-					const count = useSignal(undefined, {
+					const count = useSignal(void 0, {
 						name: "count (Component.js:3)",
 					});
 					return <div>{count.value}</div>;
@@ -207,6 +208,62 @@ describe("Preact Signals Babel Transform", () => {
 			expect(output).not.toContain("preserved (Models.js:26)");
 			expect(output).not.toContain("spread (Models.js:27)");
 			expect(output).toContain('name: "manual"');
+		});
+
+		it("preserves calls with spread arguments", () => {
+			const input =
+				'const empty = signal(...[]); const value = signal(...[1]); const options = signal(...[], {}); const second = signal(1, ...[]); const full = signal(...[1, { name: "custom" }]);';
+			const output = transformCode(input, DEBUG_OPTIONS);
+			const calls = new Function(
+				"signal",
+				`${output}; return [empty, value, options, second, full];`
+			)((...args: unknown[]) => args);
+			expect(calls).toEqual([[], [1], [{}], [1], [1, { name: "custom" }]]);
+		});
+
+		it("preserves name getters in literal options", () => {
+			const input = [
+				"let reads = 0;",
+				"const key = 'name';",
+				"const first = signal(0, { get name() { reads++; return 'custom'; } });",
+				"const second = signal(0, { get [key]() { reads++; return 'computed'; } });",
+				"const third = signal(0, { get other() { return 1; } });",
+				"const fourth = signal(0, { get ['name']() { reads++; return 'literal'; } });",
+			].join("\n");
+			const output = transformCode(input, DEBUG_OPTIONS);
+			const [names, reads] = new Function(
+				"signal",
+				output + "; return [[first, second, third, fourth], reads];"
+			)((_value: unknown, options: { name: string }) => options.name);
+			expect(names).toEqual(["custom", "computed", "third", "literal"]);
+			expect(reads).toBe(3);
+		});
+
+		it("preserves signal values and names at runtime", () => {
+			const input =
+				"const empty = signal(...[]); const named = signal(1, { get name() { return 'custom'; } });";
+			const output = transformCode(input, DEBUG_OPTIONS);
+			const [empty, named] = new Function(
+				"signal",
+				`${output}; return [empty, named];`
+			)(signal);
+			expect([empty.value, named.value, named.name]).toEqual([
+				undefined,
+				1,
+				"custom",
+			]);
+		});
+
+		it("preserves empty signal values when undefined is shadowed", () => {
+			const output = transformCode(
+				"function create(undefined) { const value = signal(); return value; }",
+				DEBUG_OPTIONS
+			);
+			const create = new Function("signal", `${output}; return create;`)(
+				signal
+			);
+			expect(create(123).value).toBeUndefined();
+			expect(create(123).name).toBe("value");
 		});
 	});
 });
