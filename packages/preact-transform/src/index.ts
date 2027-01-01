@@ -172,6 +172,9 @@ function shouldSkipNameInjection(
 		| BabelTypes.ArgumentPlaceholder
 	>[]
 ): boolean {
+	// Spread arguments make the runtime position of every argument unknown.
+	if (args.some(arg => t.isSpreadElement(arg.node))) return true;
+
 	if (args.length < 2) return false;
 
 	const optionsArg = args[1];
@@ -182,7 +185,7 @@ function shouldSkipNameInjection(
 
 	return optionsArg.node.properties.some(prop => {
 		if (t.isSpreadElement(prop)) return true;
-		if (!t.isObjectProperty(prop)) return false;
+		if (!t.isObjectProperty(prop) && !t.isObjectMethod(prop)) return false;
 
 		const key = getStaticName(prop.key, prop.computed);
 		return key === "name" || (key === null && prop.computed);
@@ -202,7 +205,11 @@ function injectSignalName(
 		const nameOption = t.objectExpression([
 			t.objectProperty(t.identifier("name"), name),
 		]);
-		path.node.arguments.push(t.identifier("undefined"), nameOption);
+		// `void 0` cannot be shadowed like the `undefined` identifier.
+		path.node.arguments.push(
+			t.unaryExpression("void", t.numericLiteral(0), true),
+			nameOption
+		);
 	} else if (args.length === 1) {
 		// One argument (value), add options object
 		const nameOption = t.objectExpression([
